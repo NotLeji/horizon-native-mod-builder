@@ -124,8 +124,11 @@ jobs:
                       gvers = [v for v, _ in by_name[name]]
                       if ver not in gvers and len(gvers) == 1:
                           gver, gblock = by_name[name][0]
-                          # Match same major version
-                          if ver.split('.')[0] == gver.split('.')[0]:
+                          # Match semver-compatible version (for 0.x, minor must also match)
+                          vparts = ver.split('.')
+                          gparts = gver.split('.')
+                          compat = (vparts[0] == gparts[0]) and (vparts[0] != '0' or (len(vparts) > 1 and len(gparts) > 1 and vparts[1] == gparts[1]))
+                          if compat:
                               print(f"Syncing {mod_lock}: {name} {ver} -> {gver}")
                               new_blocks.append(gblock)
                               ver_replacements.append((name, ver, gver))
