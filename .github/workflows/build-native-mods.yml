@@ -64,6 +64,14 @@ jobs:
           cp -v horizon-resources.json "$PREP_DIR/horizon-resources.json"
           touch "$PREP_DIR/horizon-data.bin" "$PREP_DIR/assets/.mcassetsroot" "$PREP_DIR/data/.mcassetsroot"
 
+      - name: Refresh native mod Cargo.lock files
+        run: |
+          for d in "$GITHUB_WORKSPACE/mods-src"/*; do
+            [ -d "$d" ] || continue
+            echo "Locking $(basename "$d")..."
+            "$HOME/.local/bin/horizon-launcher" native-lock --update-lock "$d"
+          done
+
       - name: Run horizon-launcher native-build
         run: |
           set +e
