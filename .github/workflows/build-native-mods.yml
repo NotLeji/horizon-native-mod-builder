@@ -57,6 +57,11 @@ jobs:
           cp -v horizon-mods.txt "$HOME/.local/share/horizon/horizon-mods.txt"
           ls -la "$HOME/.local/share/horizon/horizon-native-mods"
 
+          # Mark base version prepared for headless CI compilation (no Mojang assets needed to compile Rust)
+          PREP_DIR="$HOME/.local/share/horizon-launcher/versions/$HORIZON_VERSION/.local/horizon-client/26.3"
+          mkdir -p "$PREP_DIR"
+          printf '{\n  "output_version": 5\n}\n' > "$PREP_DIR/horizon-prepare.json"
+
       - name: Run horizon-launcher native-build
         run: |
           set +e
