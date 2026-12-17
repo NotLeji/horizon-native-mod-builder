@@ -27,8 +27,9 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Cache cargo registry and cargo-horizon-mod
-        uses: actions/cache@v4
+      - name: Restore cargo-horizon-mod cache
+        id: cache-tool
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/bin/cargo-horizon-mod
@@ -43,10 +44,19 @@ jobs:
           fi
           cargo horizon-mod --version || true
 
+      - name: Save cargo-horizon-mod cache
+        if: steps.cache-tool.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-horizon-mod
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-horizon-mod-${{ env.HORIZON_REV }}
+
       - name: Build and verify zoom.hmod (WASM)
         working-directory: wasm-mods/zoom
         run: |
-          cargo horizon-mod check
           cargo horizon-mod build --wasm
           ls -lh target/horizon-mod/
           cargo horizon-mod check target/horizon-mod/zoom.hmod
