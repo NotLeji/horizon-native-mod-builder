@@ -119,28 +119,44 @@ jobs:
               mod_names = {n for n, _, _, _ in mpkgs}
               changed = False
               new_blocks = []
+              extra_blocks = []
               ver_replacements = []
+              def pull_missing(gblock):
+                  for dep_entry in re.findall(r'^ "([^"]+)"', gblock, re.M):
+                      dparts = dep_entry.split()
+                      dname = dparts[0]
+                      dver = dparts[1] if len(dparts) > 1 else None
+                      if dname not in mod_names and dname in by_name:
+                          chosen = None
+                          if dver:
+                              for v, b in by_name[dname]:
+                                  if v == dver:
+                                      chosen = (v, b)
+                                      break
+                          if not chosen:
+                              chosen = by_name[dname][0]
+                          mod_names.add(dname)
+                          print(f"Adding missing dep to {mod_lock}: {dname} {chosen[0]}")
+                          extra_blocks.append(chosen[1])
+                          pull_missing(chosen[1])
               for name, ver, src, block in mpkgs:
                   if src.startswith("registry+") and name in by_name:
                       gvers = [v for v, _ in by_name[name]]
                       if ver not in gvers and len(gvers) == 1:
                           gver, gblock = by_name[name][0]
-                          # Match semver-compatible version (for 0.x, minor must also match)
                           vparts = ver.split('.')
                           gparts = gver.split('.')
                           compat = (vparts[0] == gparts[0]) and (vparts[0] != '0' or (len(vparts) > 1 and len(gparts) > 1 and vparts[1] == gparts[1]))
-                          # Only sync if every dependency in gblock is already present in mod_lock
-                          gdeps = re.findall(r'^ "([^" ]+)', gblock, re.M)
-                          deps_ok = all(d in mod_names for d in gdeps)
-                          if compat and deps_ok:
+                          if compat:
                               print(f"Syncing {mod_lock}: {name} {ver} -> {gver}")
                               new_blocks.append(gblock)
                               ver_replacements.append((name, ver, gver))
+                              pull_missing(gblock)
                               changed = True
                               continue
                   new_blocks.append(block)
               if changed:
-                  out = header + "".join(new_blocks)
+                  out = header + "".join(new_blocks + extra_blocks)
                   for name, old_v, new_v in ver_replacements:
                       out = out.replace(f'"{name} {old_v}"', f'"{name} {new_v}"')
                   with open(mod_lock, "w") as f:
