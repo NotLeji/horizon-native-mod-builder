@@ -59,8 +59,10 @@ jobs:
 
           # Mark base version prepared for headless CI compilation (no Mojang assets needed to compile Rust)
           PREP_DIR="$HOME/.local/share/horizon-launcher/versions/$HORIZON_VERSION/.local/horizon-client/26.3"
-          mkdir -p "$PREP_DIR"
+          mkdir -p "$PREP_DIR/assets" "$PREP_DIR/data"
           printf '{\n  "output_version": 5\n}\n' > "$PREP_DIR/horizon-prepare.json"
+          cp -v horizon-resources.json "$PREP_DIR/horizon-resources.json"
+          touch "$PREP_DIR/horizon-data.bin" "$PREP_DIR/assets/.mcassetsroot" "$PREP_DIR/data/.mcassetsroot"
 
       - name: Run horizon-launcher native-build
         run: |
