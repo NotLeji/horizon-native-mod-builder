@@ -116,6 +116,7 @@ jobs:
 
           for mod_lock in sorted(glob.glob("mods-src/*/Cargo.lock")):
               header, mpkgs = parse_lock(mod_lock)
+              mod_names = {n for n, _, _, _ in mpkgs}
               changed = False
               new_blocks = []
               ver_replacements = []
@@ -128,7 +129,10 @@ jobs:
                           vparts = ver.split('.')
                           gparts = gver.split('.')
                           compat = (vparts[0] == gparts[0]) and (vparts[0] != '0' or (len(vparts) > 1 and len(gparts) > 1 and vparts[1] == gparts[1]))
-                          if compat:
+                          # Only sync if every dependency in gblock is already present in mod_lock
+                          gdeps = re.findall(r'^ "([^" ]+)', gblock, re.M)
+                          deps_ok = all(d in mod_names for d in gdeps)
+                          if compat and deps_ok:
                               print(f"Syncing {mod_lock}: {name} {ver} -> {gver}")
                               new_blocks.append(gblock)
                               ver_replacements.append((name, ver, gver))
