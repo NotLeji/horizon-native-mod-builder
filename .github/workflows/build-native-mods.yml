@@ -180,31 +180,44 @@ jobs:
           mkdir -p out
           echo "=== versions ==="
           ls -la "$HOME/.local/share/horizon-launcher/versions"
-          echo "=== native ==="
-          ls -la "$HOME/.local/share/horizon-launcher/native"
-          echo "=== settings.json ==="
-          cat "$HOME/.local/share/horizon-launcher/settings.json" || true
+          echo "=== instances.json ==="
+          cat "$HOME/.local/share/horizon-launcher/instances.json" || true
 
-          # Find any newly created version directory (not the base HORIZON_VERSION)
+          # Find the newly created native-* version directory
           NEW_VER_DIR=""
-          for d in "$HOME/.local/share/horizon-launcher/versions"/*; do
+          for d in "$HOME/.local/share/horizon-launcher/versions"/native-*; do
             [ -d "$d" ] || continue
-            base="$(basename "$d")"
-            if [ "$base" != "$HORIZON_VERSION" ]; then
-              NEW_VER_DIR="$d"
-            fi
+            NEW_VER_DIR="$d"
           done
-
-          if [ -n "$NEW_VER_DIR" ] && [ -f "$NEW_VER_DIR/horizon-client" ]; then
-            echo "Found built horizon-client in $NEW_VER_DIR"
-            basename "$NEW_VER_DIR" > out/version-name.txt
-            (cd "$NEW_VER_DIR" && zip -9 "$GITHUB_WORKSPACE/out/horizon-client.zip" horizon-client)
-          elif [ -f "$HOME/.local/share/horizon-launcher/versions/$HORIZON_VERSION/horizon-client" ]; then
-            echo "Checking if base horizon-client was updated or native artifacts were placed elsewhere"
-            find "$HOME/.local/share/horizon-launcher" -maxdepth 4 -newer /tmp/horizon-launcher.tar.gz -ls | head -n 80
+          if [ -z "$NEW_VER_DIR" ]; then
+            echo "ERROR: No native-* version directory found!"
+            exit 1
           fi
 
-          # Also capture built.json and any newly built native artifacts
+          VER_NAME="$(basename "$NEW_VER_DIR")"
+          echo "=== Contents of $VER_NAME ==="
+          ls -la "$NEW_VER_DIR"
+          echo "$VER_NAME" > out/version-name.txt
+
+          # Package everything in $NEW_VER_DIR except .local and base files already present in HORIZON_VERSION
+          # Include horizon-client, all *.so*, all *.json, mods/, and any other native-specific files
+          STAGE_DIR="/tmp/pkg/$VER_NAME"
+          mkdir -p "$STAGE_DIR"
+          for item in "$NEW_VER_DIR"/* "$NEW_VER_DIR"/.*; do
+            base="$(basename "$item")"
+            case "$base" in
+              .|..|.local|crates|exporters|tools|LICENSES|LICENSE|PLAY.txt|research-lock.json|horizon-ctl|horizon-prepare|horizon-server|horizon-wasm-std.wasm)
+                continue
+                ;;
+            esac
+            [ -e "$item" ] || continue
+            cp -a "$item" "$STAGE_DIR/"
+          done
+          echo "=== Packaged overlay contents ==="
+          ls -lh "$STAGE_DIR"
+          tar -C /tmp/pkg -czf "$GITHUB_WORKSPACE/out/native-overlay.tar.gz" "$VER_NAME"
+
+          # Also capture built.json if present
           if [ -f "$HOME/.local/share/horizon-launcher/native/built.json" ]; then
             cp "$HOME/.local/share/horizon-launcher/native/built.json" out/built.json
           fi
