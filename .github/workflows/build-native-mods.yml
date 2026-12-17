@@ -32,14 +32,14 @@ jobs:
       - name: Install system build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config cmake build-essential libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev zip
+          sudo apt-get install -y --no-install-recommends pkg-config cmake build-essential libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-xkb1 zip
 
       - name: Download horizon-launcher
         run: |
-          mkdir -p "$HOME/.local/bin"
+          mkdir -p "$HOME/.local/bin" /tmp/hl-extract
           curl -fSL "https://dl.playhorizon.dev/launcher@${LAUNCHER_VERSION}/horizon-launcher-linux-x86_64.tar.gz" -o /tmp/horizon-launcher.tar.gz
-          tar -xzf /tmp/horizon-launcher.tar.gz -C /tmp
-          LAUNCHER_BIN="$(find /tmp -maxdepth 3 -type f -name 'horizon-launcher' | head -n 1)"
+          tar -xzf /tmp/horizon-launcher.tar.gz -C /tmp/hl-extract
+          LAUNCHER_BIN="$(find /tmp/hl-extract -maxdepth 3 -type f -name 'horizon-launcher' | head -n 1)"
           cp "$LAUNCHER_BIN" "$HOME/.local/bin/horizon-launcher"
           chmod +x "$HOME/.local/bin/horizon-launcher"
           "$HOME/.local/bin/horizon-launcher" --version
