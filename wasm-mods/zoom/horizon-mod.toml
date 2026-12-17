@@ -1,0 +1,10 @@
+id = "zoom"
+name = "Zoom"
+version = "3.0.3"
+description = "Hold a key (Z by default) to zoom in; the mouse wheel changes the zoom while you hold it."
+authors = ["Horizon"]
+license = "MIT"
+homepage = "https://github.com/horizon-rust/horizon-mods/tree/main/native/zoom"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]

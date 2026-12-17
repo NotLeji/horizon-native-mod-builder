@@ -1,0 +1,66 @@
+name: Build Zoom WASM Mod
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "wasm-mods/zoom/**"
+      - ".github/workflows/build-zoom-wasm.yml"
+  workflow_dispatch:
+    inputs:
+      horizon_rev:
+        description: "Horizon commit SHA to build against"
+        required: false
+        default: "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
+
+jobs:
+  build-zoom:
+    runs-on: ubuntu-latest
+    env:
+      HORIZON_REV: ${{ inputs.horizon_rev || '7ec3f5b46c2cd06bff377e8080bffef3e7edff19' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo registry and cargo-horizon-mod
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-horizon-mod
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-horizon-mod-${{ env.HORIZON_REV }}
+
+      - name: Install cargo-horizon-mod
+        run: |
+          if ! command -v cargo-horizon-mod >/dev/null 2>&1; then
+            cargo install --locked --git https://github.com/horizon-rust/horizon --rev "$HORIZON_REV" cargo-horizon-mod
+          fi
+          cargo horizon-mod --version || true
+
+      - name: Build and verify zoom.hmod (WASM)
+        working-directory: wasm-mods/zoom
+        run: |
+          cargo horizon-mod check
+          cargo horizon-mod build --wasm
+          ls -lh target/horizon-mod/
+          cargo horizon-mod check target/horizon-mod/zoom.hmod
+
+      - name: Inspect built zoom.hmod
+        working-directory: wasm-mods/zoom
+        run: |
+          unzip -l target/horizon-mod/zoom.hmod
+          unzip -p target/horizon-mod/zoom.hmod horizon-mod.toml
+          sha256sum target/horizon-mod/zoom.hmod
+
+      - name: Upload zoom.hmod artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoom-wasm-${{ env.HORIZON_REV }}
+          path: wasm-mods/zoom/target/horizon-mod/zoom.hmod
+          retention-days: 7

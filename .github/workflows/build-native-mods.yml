@@ -3,6 +3,12 @@ name: Build Horizon Native Mods
 on:
   push:
     branches: [main]
+    paths:
+      - "mods/**"
+      - "mods-src/**"
+      - "horizon-mods.txt"
+      - "horizon-resources.json"
+      - ".github/workflows/build-native-mods.yml"
   workflow_dispatch:
     inputs:
       horizon_version:
