@@ -1,0 +1,10 @@
+[package]
+name = "mod-continuity"
+version = "1.0.0"
+edition = "2024"
+license = "LGPL-3.0-only"
+publish = false
+description = "Continuity, a native mod: connected textures, emissive textures and custom block layers."
+
+[dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }

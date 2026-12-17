@@ -1,0 +1,20 @@
+id = "earshot"
+name = "Earshot"
+version = "2.1.5"
+description = "Proximity voice chat that works with Simple Voice Chat and Plasmo Voice servers: 3D audio, push to talk, whisper, voice groups. An independent project, not affiliated with Simple Voice Chat or Plasmo Voice."
+authors = ["selfmonoraque5"]
+license = "MIT AND BSD-3-Clause"
+license_url = "https://github.com/selfmonoraque5/earshot/blob/main/LICENSE"
+credits = "An independent project, not affiliated with Simple Voice Chat or Plasmo Voice. Plasmo Voice protocol facts read from Plasmo Voice's source (plasmoapp/plasmo-voice, LGPL-3.0); see PLASMO.md. Opus by opus-rs (BSD-3-Clause)."
+homepage = "https://github.com/selfmonoraque5/earshot"
+issues = "https://github.com/selfmonoraque5/earshot/issues"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+
+# Client only: it joins voice servers (Simple Voice Chat, Plasmo Voice) and hosts none. No game patch.

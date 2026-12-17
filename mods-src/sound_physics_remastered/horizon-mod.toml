@@ -1,0 +1,13 @@
+id = "sound_physics_remastered"
+name = "sound_physics_remastered"
+version = "1.0.0"
+description = "Sound physics slice of [Sound Physics Remastered](https://github.com/henkelmax/Sound-Physics-Remastered) (henkelmax, GPL-3.0-only) for the Horizon client: per-block sound materials, direct-path occlusion raymarching, distance falloff and raytraced reverb estimation.\n\n## Status\n- Slice 1 shipped: the pure sound physics, with its tests running from the package.\n- Nothing calls the physics yet: Horizon's native mod API has no sound playback hook (horizon-rust/horizon #10444), so players see no effect; the client glue lands with that surface. World access for the raymarcher rides world snapshots (horizon-rust/horizon #10152).\n\nPinned to Horizon f00125f61f794aaa3d4e950d301f353b35b6ee3d and horizon-mixins e59da9094f0c2fdda6c627fe9eff22dec6a906f0.\n\nLicence: GPL-3.0-only, carrying upstream's license and credit. Source: https://github.com/Sparticle62ops/horizon-sound-physics-remastered\n"
+authors = ["henkelmax", "sparticle"]
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

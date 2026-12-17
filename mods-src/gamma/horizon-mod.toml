@@ -1,0 +1,44 @@
+id = "gamma"
+name = "Gamma"
+version = "1.0.2"
+description = "Ultra-lightweight Gamma boost toggle (1500%) that respects server limits and preserves options.txt."
+license = "MIT"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+
+[[native.bridge]]
+id = "settings"
+kind = "GET"
+target = "horizon_client::game::Game"
+member = "settings"
+
+[[native.bridge]]
+id = "renderer"
+kind = "GET_MUT"
+target = "horizon_client::game::Game"
+member = "renderer"
+
+[[native.bridge]]
+id = "message"
+kind = "GET_MUT"
+target = "horizon_client::game::Game"
+member = "message"
+
+[[native.mixin]]
+id = "tick_gamma"
+target = "horizon_client::game::render_tick::Game::tick_frame_visuals"
+kind = "AFTER_CALL"
+selector = "self.hold_fullbright"
+require = 1
+ordinal = 0
+result = "()"
+helper = "src/mixins/tick_gamma.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+]

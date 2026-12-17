@@ -67,7 +67,7 @@ jobs:
       - name: Run horizon-launcher native-build
         run: |
           set +e
-          "$HOME/.local/bin/horizon-launcher" native-build --trust-native-code --version "$HORIZON_VERSION"
+          "$HOME/.local/bin/horizon-launcher" native-build --trust-native-code --version "$HORIZON_VERSION" "$GITHUB_WORKSPACE/mods-src"
           RC=$?
           set -e
           if [ "$RC" -ne 0 ]; then
