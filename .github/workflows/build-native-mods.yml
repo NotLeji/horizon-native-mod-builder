@@ -77,6 +77,71 @@ jobs:
           set +e
           "$HOME/.local/bin/horizon-launcher" native-build --trust-native-code --version "$HORIZON_VERSION" "$GITHUB_WORKSPACE/mods-src"
           RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "=== First native-build attempt failed (exit $RC), syncing mod Cargo.lock pins with prebuilt SDK ==="
+            python3 - << 'PYEOF'
+          import glob, os, re
+
+          native_dir = os.path.expanduser("~/.local/share/horizon-launcher/native")
+          game_locks = sorted(glob.glob(f"{native_dir}/prebuilt-package/**/Cargo.lock", recursive=True) +
+                              glob.glob(f"{native_dir}/prebuilt-package/Cargo.lock"))
+          if not game_locks:
+              game_locks = sorted(glob.glob(f"{native_dir}/**/Cargo.lock", recursive=True))
+          print("Candidate game locks:", game_locks[:5])
+          if not game_locks:
+              raise SystemExit(0)
+
+          def parse_lock(path):
+              text = open(path).read()
+              parts = re.split(r'(?m)^(?=\[\[package\]\])', text)
+              header = parts[0]
+              pkgs = []
+              for p in parts[1:]:
+                  m_name = re.search(r'^name = "([^"]+)"', p, re.M)
+                  m_ver = re.search(r'^version = "([^"]+)"', p, re.M)
+                  m_src = re.search(r'^source = "([^"]+)"', p, re.M)
+                  if m_name and m_ver:
+                      pkgs.append((m_name.group(1), m_ver.group(1), m_src.group(1) if m_src else "", p))
+              return header, pkgs
+
+          # Pick the largest Cargo.lock (the game's lockfile)
+          game_lock = max(game_locks, key=lambda p: os.path.getsize(p))
+          print("Using game lock:", game_lock, os.path.getsize(game_lock))
+          _, gpkgs = parse_lock(game_lock)
+          # Map name -> list of (ver, block) for registry packages
+          by_name = {}
+          for name, ver, src, block in gpkgs:
+              if src.startswith("registry+"):
+                  by_name.setdefault(name, []).append((ver, block))
+
+          for mod_lock in sorted(glob.glob("mods-src/*/Cargo.lock")):
+              header, mpkgs = parse_lock(mod_lock)
+              changed = False
+              new_blocks = []
+              ver_replacements = []
+              for name, ver, src, block in mpkgs:
+                  if src.startswith("registry+") and name in by_name:
+                      gvers = [v for v, _ in by_name[name]]
+                      if ver not in gvers and len(gvers) == 1:
+                          gver, gblock = by_name[name][0]
+                          # Match same major version
+                          if ver.split('.')[0] == gver.split('.')[0]:
+                              print(f"Syncing {mod_lock}: {name} {ver} -> {gver}")
+                              new_blocks.append(gblock)
+                              ver_replacements.append((name, ver, gver))
+                              changed = True
+                              continue
+                  new_blocks.append(block)
+              if changed:
+                  out = header + "".join(new_blocks)
+                  for name, old_v, new_v in ver_replacements:
+                      out = out.replace(f'"{name} {old_v}"', f'"{name} {new_v}"')
+                  with open(mod_lock, "w") as f:
+                      f.write(out)
+          PYEOF
+            "$HOME/.local/bin/horizon-launcher" native-build --trust-native-code --version "$HORIZON_VERSION" "$GITHUB_WORKSPACE/mods-src"
+            RC=$?
+          fi
           set -e
           if [ "$RC" -ne 0 ]; then
             echo "=== native-build failed (exit $RC) ==="
