@@ -1,0 +1,115 @@
+name: Build Horizon Native Mods
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      horizon_version:
+        description: "Horizon version tag to build native mods for"
+        required: false
+        default: "nightly-2026-12-13-7ec3f5b"
+      launcher_version:
+        description: "Horizon launcher version"
+        required: false
+        default: "0.2.110"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      HORIZON_VERSION: ${{ inputs.horizon_version || 'nightly-2026-12-13-7ec3f5b' }}
+      LAUNCHER_VERSION: ${{ inputs.launcher_version || '0.2.110' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/share/swift || true
+          df -h
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config cmake build-essential libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev zip
+
+      - name: Download horizon-launcher
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fSL "https://dl.playhorizon.dev/launcher@${LAUNCHER_VERSION}/horizon-launcher-linux-x86_64.tar.gz" -o /tmp/horizon-launcher.tar.gz
+          tar -xzf /tmp/horizon-launcher.tar.gz -C /tmp
+          LAUNCHER_BIN="$(find /tmp -maxdepth 3 -type f -name 'horizon-launcher' | head -n 1)"
+          cp "$LAUNCHER_BIN" "$HOME/.local/bin/horizon-launcher"
+          chmod +x "$HOME/.local/bin/horizon-launcher"
+          "$HOME/.local/bin/horizon-launcher" --version
+
+      - name: Install Horizon base version
+        run: |
+          "$HOME/.local/bin/horizon-launcher" install "$HORIZON_VERSION"
+          "$HOME/.local/bin/horizon-launcher" settings selected-version "$HORIZON_VERSION"
+          "$HOME/.local/bin/horizon-launcher" versions
+
+      - name: Stage native mods and config
+        run: |
+          mkdir -p "$HOME/.local/share/horizon/horizon-native-mods"
+          cp -v mods/*.hmod "$HOME/.local/share/horizon/horizon-native-mods/"
+          cp -v horizon-mods.txt "$HOME/.local/share/horizon/horizon-mods.txt"
+          ls -la "$HOME/.local/share/horizon/horizon-native-mods"
+
+      - name: Run horizon-launcher native-build
+        run: |
+          set +e
+          "$HOME/.local/bin/horizon-launcher" native-build --trust-native-code --version "$HORIZON_VERSION"
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "=== native-build failed (exit $RC) ==="
+            if [ -f "$HOME/.local/share/horizon-launcher/native/build.log" ]; then
+              echo "=== tail build.log ==="
+              tail -n 150 "$HOME/.local/share/horizon-launcher/native/build.log"
+            fi
+            exit "$RC"
+          fi
+
+      - name: Inspect and package built output
+        run: |
+          mkdir -p out
+          echo "=== versions ==="
+          ls -la "$HOME/.local/share/horizon-launcher/versions"
+          echo "=== native ==="
+          ls -la "$HOME/.local/share/horizon-launcher/native"
+          echo "=== settings.json ==="
+          cat "$HOME/.local/share/horizon-launcher/settings.json" || true
+
+          # Find any newly created version directory (not the base HORIZON_VERSION)
+          NEW_VER_DIR=""
+          for d in "$HOME/.local/share/horizon-launcher/versions"/*; do
+            [ -d "$d" ] || continue
+            base="$(basename "$d")"
+            if [ "$base" != "$HORIZON_VERSION" ]; then
+              NEW_VER_DIR="$d"
+            fi
+          done
+
+          if [ -n "$NEW_VER_DIR" ] && [ -f "$NEW_VER_DIR/horizon-client" ]; then
+            echo "Found built horizon-client in $NEW_VER_DIR"
+            basename "$NEW_VER_DIR" > out/version-name.txt
+            (cd "$NEW_VER_DIR" && zip -9 "$GITHUB_WORKSPACE/out/horizon-client.zip" horizon-client)
+          elif [ -f "$HOME/.local/share/horizon-launcher/versions/$HORIZON_VERSION/horizon-client" ]; then
+            echo "Checking if base horizon-client was updated or native artifacts were placed elsewhere"
+            find "$HOME/.local/share/horizon-launcher" -maxdepth 4 -newer /tmp/horizon-launcher.tar.gz -ls | head -n 80
+          fi
+
+          # Also capture built.json and any newly built native artifacts
+          if [ -f "$HOME/.local/share/horizon-launcher/native/built.json" ]; then
+            cp "$HOME/.local/share/horizon-launcher/native/built.json" out/built.json
+          fi
+          ls -lh out/
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: horizon-native-build-${{ env.HORIZON_VERSION }}
+          path: out/
+          retention-days: 7
