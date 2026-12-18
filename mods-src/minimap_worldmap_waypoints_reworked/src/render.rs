@@ -40,7 +40,7 @@ fn render_map_only(game: &mut crate::game::Game<'_>) -> core::ops::ControlFlow<R
     game.locator_camera = None;
     game.posed_rotation = None;
     game.screen_blur_requested.set(false);
-    let mut hud = horizon_client::hud::HudBatch::new(size);
+    let mut hud = horizon_client::hud::HudBatch::new(size, game.settings.gui_scale_inputs());
     game.hud_into(size, &mut hud);
     game.flush_ime(&mut hud);
     game.native_gui_render_post(&mut hud, game.ui.hide_gui, game.focused);
