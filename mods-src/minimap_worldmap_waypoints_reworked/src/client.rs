@@ -447,7 +447,7 @@ struct State {
     leaves: Option<(u64, Arc<LeafPalette>)>,
     lod_elapsed: f64,
     lod_sources:
-        BTreeMap<(Dimension, maps::LodKey), (Weak<Vec<horizon_client::lod::Column>>, Instant)>,
+        BTreeMap<(Dimension, maps::LodKey), (Weak<horizon_client::lod::TileColumns>, Instant)>,
     info: Option<Menu>,
     info_scroll: runtime::ListScroll,
 }
@@ -3505,7 +3505,7 @@ pub(super) fn frame(game: &mut Game<'_>, elapsed: Duration) {
                                     return None;
                                 }
                                 let cell = ((dz / stride) * 16 + (dx / stride)) as usize;
-                                columns.get(cell)?.surface.map(|surface| surface.biome)
+                                super::minimap_lod_adapter::surface(&columns, cell).map(|surface| surface.biome)
                             };
                             let color = |id: horizon_world::registry::BlockStateId,
                                          at: [i32; 2]| {
@@ -3565,8 +3565,8 @@ pub(super) fn frame(game: &mut Game<'_>, elapsed: Duration) {
                                 biomes: vec![None; 256],
                                 ..maps::Tile::default()
                             };
-                            for (i, column) in columns.iter().enumerate() {
-                                let Some(surface) = column.surface else {
+                            for i in 0..super::minimap_lod_adapter::TILE_CELLS {
+                                let Some(surface) = super::minimap_lod_adapter::surface(&columns, i) else {
                                     continue;
                                 };
                                 let at = [
