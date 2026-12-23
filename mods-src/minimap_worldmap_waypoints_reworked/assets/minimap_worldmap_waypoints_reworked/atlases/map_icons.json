@@ -1,0 +1,34 @@
+{
+  "sources": [
+    {
+      "type": "single",
+      "resource": "minecraft:block/nether_portal",
+      "sprite": "minimap_worldmap_waypoints_reworked:nether_portal"
+    },
+    {
+      "type": "single",
+      "resource": "minecraft:block/end_portal_frame_top",
+      "sprite": "minimap_worldmap_waypoints_reworked:end_frame"
+    },
+    {
+      "type": "single",
+      "resource": "minecraft:entity/end_portal/end_portal",
+      "sprite": "minimap_worldmap_waypoints_reworked:end_portal"
+    },
+    {
+      "type": "single",
+      "resource": "minecraft:entity/end_portal/end_gateway_beam",
+      "sprite": "minimap_worldmap_waypoints_reworked:end_gateway"
+    },
+    {
+      "type": "directory",
+      "source": "mwwr_biome",
+      "prefix": "mwwr_biome/"
+    },
+    {
+      "type": "directory",
+      "source": "mwwr_icon",
+      "prefix": "mwwr_icon/"
+    }
+  ]
+}

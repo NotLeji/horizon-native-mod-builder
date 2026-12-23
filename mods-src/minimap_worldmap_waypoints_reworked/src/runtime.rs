@@ -109,13 +109,16 @@ pub mod profiling {
 const SIZES: [u16; 7] = [64, 96, 128, 160, 192, 224, 256];
 
 /// Stable SDK keys and the historical preference field each key controls.
-pub const SDK_SETTING_ROWS: [(&str, usize); 18] = [
+pub const SDK_SETTING_ROWS: [(&str, usize); 28] = [
     ("enabled", 0),
     ("corner", 1),
     ("size", 2),
     ("shape", 3),
     ("zoom", 4),
     ("rotate", 5),
+    ("player_marker", 21),
+    ("player_arrow", 22),
+    ("player_spear", 23),
     ("mini_dimension", 7),
     ("world_dimension", 8),
     ("overworld_coordinates", 9),
@@ -128,7 +131,116 @@ pub const SDK_SETTING_ROWS: [(&str, usize); 18] = [
     ("direction_style", 16),
     ("labels_on_hover", 17),
     ("waypoint_letters", 20),
+    ("show_entities", 26),
+    ("entity_labels", 27),
+    ("entity_hostile_color", 28),
+    ("entity_neutral_color", 29),
+    ("entity_passive_color", 30),
+    ("performance_panel", 24),
+    ("render_borders", 25),
 ];
+/// Persist only changes made by the map. A reset also writes values equal
+/// to the startup defaults so the SDK cannot resurrect legacy preferences.
+pub fn sdk_preference_updates(
+    before: Settings,
+    after: Settings,
+    reset: bool,
+) -> Vec<(&'static str, String)> {
+    let mut writes = Vec::new();
+    for (key, button) in SDK_SETTING_ROWS {
+        if let Some(index) = after.option_index(button)
+            && (reset || before.option_index(button) != Some(index))
+        {
+            writes.push((key, index.to_string()));
+        }
+    }
+    if reset || before.cache_ram_mib != after.cache_ram_mib {
+        writes.push(("cache_ram_mib", after.cache_ram_mib.to_string()));
+    }
+    writes
+}
+
+/// The public session service redacts friend invites. Its display label is
+/// neither a unique save identity nor a safe replacement for a legacy key.
+pub fn sdk_world_key(save: Option<&str>, address: Option<&str>) -> Option<String> {
+    if let Some(save) = save {
+        return waypoint_world(true, save);
+    }
+    let address = address.filter(|a| *a != "local" && !a.starts_with("Friend's world"))?;
+    waypoint_world(false, address)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntityDisposition {
+    Hostile,
+    Neutral,
+    Passive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityElevation {
+    Above,
+    Same,
+    Below,
+}
+
+pub const ENTITY_ELEVATION_THRESHOLD: f64 = 4.0;
+
+pub fn entity_elevation(entity_y: f64, player_y: f64) -> EntityElevation {
+    let dy = entity_y - player_y;
+    if dy > ENTITY_ELEVATION_THRESHOLD {
+        EntityElevation::Above
+    } else if dy < -ENTITY_ELEVATION_THRESHOLD {
+        EntityElevation::Below
+    } else {
+        EntityElevation::Same
+    }
+}
+
+/// Classifies a living entity into hostile, neutral, or passive mob categories.
+/// Returns `None` for non-mob entities such as players and armor stands.
+pub fn classify_mob(id: &str, is_enemy: bool) -> Option<EntityDisposition> {
+    let bare = id.strip_prefix("minecraft:").unwrap_or(id);
+    if matches!(
+        bare,
+        "player"
+            | "armor_stand"
+            | "marker"
+            | "interaction"
+            | "item_display"
+            | "block_display"
+            | "text_display"
+    ) {
+        return None;
+    }
+    if matches!(
+        bare,
+        "bee"
+            | "cave_spider"
+            | "dolphin"
+            | "enderman"
+            | "fox"
+            | "goat"
+            | "iron_golem"
+            | "llama"
+            | "panda"
+            | "piglin"
+            | "polar_bear"
+            | "pufferfish"
+            | "spider"
+            | "trader_llama"
+            | "wolf"
+            | "zombified_piglin"
+    ) {
+        return Some(EntityDisposition::Neutral);
+    }
+    if is_enemy {
+        Some(EntityDisposition::Hostile)
+    } else {
+        Some(EntityDisposition::Passive)
+    }
+}
+
 const ZOOMS: [f32; 7] = [0.1, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0];
 
 // Updated by the engine adapter; English is the standalone/default language.
@@ -1085,6 +1197,196 @@ pub mod minimap {
         }
     }
 
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub enum PlayerMarkerKind {
+        #[default]
+        Classic,
+        Arrow,
+        Spear,
+    }
+
+    impl PlayerMarkerKind {
+        const ALL: [Self; 3] = [Self::Classic, Self::Arrow, Self::Spear];
+
+        fn name(self) -> &'static str {
+            match self {
+                Self::Classic => "classic",
+                Self::Arrow => "arrow",
+                Self::Spear => "spear",
+            }
+        }
+
+        fn label(self) -> &'static str {
+            match self {
+                Self::Classic => tr(
+                    "Classic",
+                    "Классический",
+                    "Classique",
+                    "Clásico",
+                    "Klassisch",
+                ),
+                Self::Arrow => tr("Arrow", "Стрела", "Flèche", "Flecha", "Pfeil"),
+                Self::Spear => tr("Spear", "Копьё", "Lance", "Lanza", "Speer"),
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub enum ArrowStyle {
+        #[default]
+        Standard,
+        Spectral,
+        Tipped,
+    }
+
+    impl ArrowStyle {
+        pub const ALL: [Self; 3] = [Self::Standard, Self::Spectral, Self::Tipped];
+
+        pub fn name(self) -> &'static str {
+            match self {
+                Self::Standard => "arrow",
+                Self::Spectral => "spectral_arrow",
+                Self::Tipped => "tipped_arrow",
+            }
+        }
+
+        fn label(self) -> &'static str {
+            match self {
+                Self::Standard => tr("Standard", "Обычная", "Normale", "Normal", "Normal"),
+                Self::Spectral => tr(
+                    "Spectral",
+                    "Спектральная",
+                    "Spectrale",
+                    "Espectral",
+                    "Spektral",
+                ),
+                Self::Tipped => tr("Tipped", "С эффектом", "À effet", "Con efecto", "Getränkt"),
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub enum SpearStyle {
+        #[default]
+        Wooden,
+        Stone,
+        Copper,
+        Iron,
+        Golden,
+        Diamond,
+        Netherite,
+    }
+
+    impl SpearStyle {
+        pub const ALL: [Self; 7] = [
+            Self::Wooden,
+            Self::Stone,
+            Self::Copper,
+            Self::Iron,
+            Self::Golden,
+            Self::Diamond,
+            Self::Netherite,
+        ];
+
+        pub fn name(self) -> &'static str {
+            match self {
+                Self::Wooden => "wooden_spear",
+                Self::Stone => "stone_spear",
+                Self::Copper => "copper_spear",
+                Self::Iron => "iron_spear",
+                Self::Golden => "golden_spear",
+                Self::Diamond => "diamond_spear",
+                Self::Netherite => "netherite_spear",
+            }
+        }
+
+        fn label(self) -> &'static str {
+            match self {
+                Self::Wooden => tr("Wood", "Деревянное", "Bois", "Madera", "Holz"),
+                Self::Stone => tr("Stone", "Каменное", "Pierre", "Piedra", "Stein"),
+                Self::Copper => tr("Copper", "Медное", "Cuivre", "Cobre", "Kupfer"),
+                Self::Iron => tr("Iron", "Железное", "Fer", "Hierro", "Eisen"),
+                Self::Golden => tr("Gold", "Золотое", "Or", "Oro", "Gold"),
+                Self::Diamond => tr("Diamond", "Алмазное", "Diamant", "Diamante", "Diamant"),
+                Self::Netherite => tr(
+                    "Netherite",
+                    "Незеритовое",
+                    "Netherite",
+                    "Netherita",
+                    "Netherit",
+                ),
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EntityColor {
+        Red,
+        Yellow,
+        Green,
+        Blue,
+        Cyan,
+        Orange,
+        Purple,
+        White,
+    }
+
+    impl EntityColor {
+        pub const ALL: [Self; 8] = [
+            Self::Red,
+            Self::Yellow,
+            Self::Green,
+            Self::Blue,
+            Self::Cyan,
+            Self::Orange,
+            Self::Purple,
+            Self::White,
+        ];
+
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Red => "red",
+                Self::Yellow => "yellow",
+                Self::Green => "green",
+                Self::Blue => "blue",
+                Self::Cyan => "cyan",
+                Self::Orange => "orange",
+                Self::Purple => "purple",
+                Self::White => "white",
+            }
+        }
+
+        pub const fn rgb(self) -> u32 {
+            match self {
+                Self::Red => 0xff5252,
+                Self::Yellow => 0xffd24a,
+                Self::Green => 0x5ce06e,
+                Self::Blue => 0x5aa9ff,
+                Self::Cyan => 0x4dd0e1,
+                Self::Orange => 0xff9f43,
+                Self::Purple => 0xc78cff,
+                Self::White => 0xf2f2f2,
+            }
+        }
+
+        pub const fn argb(self) -> u32 {
+            0xff00_0000 | self.rgb()
+        }
+
+        pub fn label(self) -> &'static str {
+            match self {
+                Self::Red => tr("Red", "Красный", "Rouge", "Rojo", "Rot"),
+                Self::Yellow => tr("Yellow", "Жёлтый", "Jaune", "Amarillo", "Gelb"),
+                Self::Green => tr("Green", "Зелёный", "Vert", "Verde", "Grün"),
+                Self::Blue => tr("Blue", "Синий", "Bleu", "Azul", "Blau"),
+                Self::Cyan => tr("Cyan", "Бирюзовый", "Cyan", "Cian", "Türkis"),
+                Self::Orange => tr("Orange", "Оранжевый", "Orange", "Naranja", "Orange"),
+                Self::Purple => tr("Purple", "Фиолетовый", "Violet", "Morado", "Lila"),
+                Self::White => tr("White", "Белый", "Blanc", "Blanco", "Weiß"),
+            }
+        }
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Settings {
         pub waypoint_letters: WaypointLetters,
@@ -1094,6 +1396,9 @@ pub mod minimap {
         pub size_px: u16,
         pub blocks_per_pixel: f32,
         pub rotate_with_player: bool,
+        pub player_marker: PlayerMarkerKind,
+        pub player_arrow: ArrowStyle,
+        pub player_spear: SpearStyle,
         pub round: bool,
         pub mini_dimension: super::Dimension,
         pub world_dimension: super::Dimension,
@@ -1108,6 +1413,16 @@ pub mod minimap {
         /// Draw a waypoint's 3D label (distance, or name and distance) only while
         /// the crosshair is on its marker, instead of always.
         pub labels_on_hover: bool,
+        /// Show living creatures (hostile, neutral, passive) on the maps.
+        pub show_entities: bool,
+        /// Show text labels next to entity markers on the maps.
+        pub entity_labels: bool,
+        pub entity_hostile_color: EntityColor,
+        pub entity_neutral_color: EntityColor,
+        pub entity_passive_color: EntityColor,
+        /// Show the live RAM/VRAM budget and rendering performance overlay.
+        pub performance_panel: bool,
+        pub render_borders: bool,
     }
 
     impl Default for Settings {
@@ -1120,6 +1435,9 @@ pub mod minimap {
                 size_px: 128,
                 blocks_per_pixel: 1.0,
                 rotate_with_player: false,
+                player_marker: PlayerMarkerKind::default(),
+                player_arrow: ArrowStyle::default(),
+                player_spear: SpearStyle::default(),
                 round: false,
                 mini_dimension: super::Dimension::Player,
                 world_dimension: super::Dimension::Player,
@@ -1132,6 +1450,13 @@ pub mod minimap {
                 directions: false,
                 direction_style: DirectionStyle::default(),
                 labels_on_hover: true,
+                show_entities: true,
+                entity_labels: false,
+                entity_hostile_color: EntityColor::Red,
+                entity_neutral_color: EntityColor::Yellow,
+                entity_passive_color: EntityColor::Green,
+                performance_panel: false,
+                render_borders: false,
             }
         }
     }
@@ -1192,6 +1517,12 @@ pub mod minimap {
                     "labels_on_hover" => {
                         value.labels_on_hover = raw.parse().unwrap_or(value.labels_on_hover)
                     }
+                    "performance_panel" => {
+                        value.performance_panel = raw.parse().unwrap_or(value.performance_panel)
+                    }
+                    "render_borders" => {
+                        value.render_borders = raw.parse().unwrap_or(value.render_borders)
+                    }
                     "cache_ram_mib" => {
                         if let Ok(n) = raw.parse::<u16>()
                             && (16..=512).contains(&n)
@@ -1222,11 +1553,59 @@ pub mod minimap {
                     "rotate" => {
                         value.rotate_with_player = raw.parse().unwrap_or(value.rotate_with_player)
                     }
+                    "player_marker" => {
+                        if let Some(kind) = PlayerMarkerKind::ALL
+                            .into_iter()
+                            .find(|kind| kind.name() == raw)
+                        {
+                            value.player_marker = kind;
+                        }
+                    }
+                    "player_arrow" => {
+                        if let Some(arrow) = ArrowStyle::ALL
+                            .into_iter()
+                            .find(|arrow| arrow.name() == raw)
+                        {
+                            value.player_arrow = arrow;
+                        }
+                    }
+                    "player_spear" => {
+                        if let Some(spear) = SpearStyle::ALL
+                            .into_iter()
+                            .find(|spear| spear.name() == raw)
+                        {
+                            value.player_spear = spear;
+                        }
+                    }
                     "shape" => match raw {
                         "round" => value.round = true,
                         "square" => value.round = false,
                         _ => {}
                     },
+                    "show_entities" => {
+                        value.show_entities = raw.parse().unwrap_or(value.show_entities)
+                    }
+                    "entity_labels" => {
+                        value.entity_labels = raw.parse().unwrap_or(value.entity_labels)
+                    }
+                    "entity_hostile_color" => {
+                        if let Some(color) = EntityColor::ALL.into_iter().find(|c| c.name() == raw)
+                        {
+                            value.entity_hostile_color = color;
+                        }
+                    }
+                    "entity_neutral_color" => {
+                        if let Some(color) = EntityColor::ALL.into_iter().find(|c| c.name() == raw)
+                        {
+                            value.entity_neutral_color = color;
+                        }
+                    }
+                    "entity_passive_color" => {
+                        if let Some(color) = EntityColor::ALL.into_iter().find(|c| c.name() == raw)
+                        {
+                            value.entity_passive_color = color;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1235,7 +1614,7 @@ pub mod minimap {
 
         pub fn encode(self) -> String {
             format!(
-                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\n",
+                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\nshow_entities={}\nentity_labels={}\nentity_hostile_color={}\nentity_neutral_color={}\nentity_passive_color={}\n",
                 self.enabled,
                 self.corner.name(),
                 self.size_px,
@@ -1255,13 +1634,23 @@ pub mod minimap {
                 self.labels_on_hover,
                 self.cache_ram_mib,
                 self.waypoint_letters.name(),
+                self.player_marker.name(),
+                self.player_arrow.name(),
+                self.player_spear.name(),
+                self.performance_panel,
+                self.render_borders,
+                self.show_entities,
+                self.entity_labels,
+                self.entity_hostile_color.name(),
+                self.entity_neutral_color.name(),
+                self.entity_passive_color.name(),
             )
         }
 
         /// Ordered choices for the SDK settings page, relative to this mod's
         /// historical defaults. Actions and the RAM slider have no choices.
         pub fn options(button: usize) -> Vec<Self> {
-            if matches!(button, 6 | 18 | 19) || button > 20 {
+            if matches!(button, 6 | 18 | 19) || button > 30 {
                 return Vec::new();
             }
             let initial = Self::default();
@@ -1296,8 +1685,55 @@ pub mod minimap {
         }
 
         pub fn option_label(self, button: usize) -> Option<String> {
-            if button == 20 {
-                return Some(self.waypoint_letters.label().into());
+            match button {
+                20 => return Some(self.waypoint_letters.label().into()),
+                21 => return Some(self.player_marker.label().into()),
+                22 => return Some(self.player_arrow.label().into()),
+                23 => return Some(self.player_spear.label().into()),
+                24 => {
+                    return Some(
+                        if self.performance_panel {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
+                25 => {
+                    return Some(
+                        if self.render_borders {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
+                26 => {
+                    return Some(
+                        if self.show_entities {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
+                27 => {
+                    return Some(
+                        if self.entity_labels {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
+                28 => return Some(self.entity_hostile_color.label().into()),
+                29 => return Some(self.entity_neutral_color.label().into()),
+                30 => return Some(self.entity_passive_color.label().into()),
+                _ => {}
             }
             self.labels().get(button).map(|label| {
                 label
@@ -1324,7 +1760,7 @@ pub mod minimap {
                 5 => self.rotate_with_player = !self.rotate_with_player,
                 6 => {
                     *self = Self::default();
-                    return 0x7ffbf | (1 << 20);
+                    return 0x7ffbf | (0x7ff << 20);
                 }
                 7 => {
                     self.mini_dimension = super::cycle(self.mini_dimension, &super::Dimension::ALL)
@@ -1351,6 +1787,25 @@ pub mod minimap {
                     self.waypoint_letters =
                         super::cycle(self.waypoint_letters, &WaypointLetters::ALL)
                 }
+                21 => self.player_marker = super::cycle(self.player_marker, &PlayerMarkerKind::ALL),
+                22 => self.player_arrow = super::cycle(self.player_arrow, &ArrowStyle::ALL),
+                23 => self.player_spear = super::cycle(self.player_spear, &SpearStyle::ALL),
+                24 => self.performance_panel = !self.performance_panel,
+                25 => self.render_borders = !self.render_borders,
+                26 => self.show_entities = !self.show_entities,
+                27 => self.entity_labels = !self.entity_labels,
+                28 => {
+                    self.entity_hostile_color =
+                        super::cycle(self.entity_hostile_color, &EntityColor::ALL)
+                }
+                29 => {
+                    self.entity_neutral_color =
+                        super::cycle(self.entity_neutral_color, &EntityColor::ALL)
+                }
+                30 => {
+                    self.entity_passive_color =
+                        super::cycle(self.entity_passive_color, &EntityColor::ALL)
+                }
                 _ => return 0,
             }
             1 << button
@@ -1358,6 +1813,36 @@ pub mod minimap {
 
         // Only locally edited fields override settings loaded asynchronously.
         pub(super) fn overlay(&mut self, edited: Self, mask: u32) {
+            if mask & (1 << 30) != 0 {
+                self.entity_passive_color = edited.entity_passive_color;
+            }
+            if mask & (1 << 29) != 0 {
+                self.entity_neutral_color = edited.entity_neutral_color;
+            }
+            if mask & (1 << 28) != 0 {
+                self.entity_hostile_color = edited.entity_hostile_color;
+            }
+            if mask & (1 << 27) != 0 {
+                self.entity_labels = edited.entity_labels;
+            }
+            if mask & (1 << 26) != 0 {
+                self.show_entities = edited.show_entities;
+            }
+            if mask & (1 << 25) != 0 {
+                self.render_borders = edited.render_borders;
+            }
+            if mask & (1 << 24) != 0 {
+                self.performance_panel = edited.performance_panel;
+            }
+            if mask & (1 << 21) != 0 {
+                self.player_marker = edited.player_marker;
+            }
+            if mask & (1 << 22) != 0 {
+                self.player_arrow = edited.player_arrow;
+            }
+            if mask & (1 << 23) != 0 {
+                self.player_spear = edited.player_spear;
+            }
             if mask & (1 << 20) != 0 {
                 self.waypoint_letters = edited.waypoint_letters;
             }
@@ -1594,769 +2079,92 @@ pub mod minimap {
 
 use minimap::Settings;
 
-/// Original 16×16 biome pictograms. Each row packs sixteen two-bit palette indices,
-/// leftmost pixel first; index zero is transparent. Colours are portable ARGB.
-#[derive(Debug, PartialEq, Eq)]
-pub struct BiomePictogram {
-    pub rows: [u32; 16],
-    pub colors: [u32; 3],
-}
-
+/// Vanilla biome icon identifiers shipped as 16×16 RGBA PNG textures under
+/// `assets/minimap_worldmap_waypoints_reworked/textures/mwwr_biome/<name>.png`
+/// and stitched into Horizon's GUI atlas via `atlases/map_icons.json`.
 pub const BIOME_ICON_SIZE: usize = 16;
 
-pub fn biome_pictogram(id: Option<&str>) -> &'static BiomePictogram {
-    id.and_then(|id| id.strip_prefix("minecraft:"))
-        .and_then(|name| BIOME_PICTOGRAMS.iter().find(|(key, _)| *key == name))
-        .map_or(&UNKNOWN_BIOME_PICTOGRAM, |(_, icon)| icon)
-}
-
-static UNKNOWN_BIOME_PICTOGRAM: BiomePictogram = BiomePictogram {
-    rows: [
-        0, 0x00555000, 0x01400500, 0x05000140, 0x00000140, 0x00000500, 0x00001400, 0x00005000,
-        0x00005000, 0, 0, 0x00005000, 0x00005000, 0, 0, 0,
-    ],
-    colors: [0xffaeb9c6, 0, 0],
-};
-
-pub static BIOME_PICTOGRAMS: &[(&str, BiomePictogram)] = &[
-    (
-        "badlands",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x01555400, 0x01555400, 0x05555400,
-                0x05555400, 0x05555554, 0x0ffffffc, 0x15555554, 0x15555554, 0x2aaaaaa8, 0x55555554,
-                0x55555554, 0x00000000,
-            ],
-            colors: [0xffc37b43, 0xffb34f38, 0xffe9c78e],
-        },
-    ),
-    (
-        "bamboo_jungle",
-        BiomePictogram {
-            rows: [
-                0x00053000, 0x00c5c000, 0x003b0000, 0x000d014c, 0x14c53170, 0x17c5cec0, 0xec3b0340,
-                0x340d014c, 0x14c53170, 0x17c5cec0, 0xec3b0340, 0x340d014c, 0x14053170, 0x14050ec0,
-                0x14050340, 0x00000000,
-            ],
-            colors: [0xff4e9b4b, 0xffc4ce6a, 0xff267348],
-        },
-    ),
-    (
-        "basalt_deltas",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00055000, 0x00059000, 0x00059000, 0x15459000, 0x16459000,
-                0x16459154, 0x16459164, 0x16459164, 0x16459164, 0x16455164, 0x16755164, 0x16755154,
-                0x15757f54, 0x00303f00,
-            ],
-            colors: [0xff676672, 0xffa4a2a5, 0xffef963e],
-        },
-    ),
-    (
-        "beach",
-        BiomePictogram {
-            rows: [
-                0xaaa15555, 0xaaa15555, 0xaa815555, 0xaa855555, 0xaa855555, 0xaaa15555, 0xaaa15555,
-                0xaaa857d5, 0xaaa85ff5, 0xaaaa1ff5, 0xaaaa17d5, 0xaaa85555, 0xaaa85ff5, 0xaaa85555,
-                0xaaa15555, 0xaaa15555,
-            ],
-            colors: [0xffe8cd8d, 0xff69bce1, 0xfff9edbf],
-        },
-    ),
-    (
-        "birch_forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555500, 0x0017d000, 0x000a8000, 0x000a8000, 0x000bc000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff96bb56, 0xffe8e3ce, 0xff50554f],
-        },
-    ),
-    (
-        "cherry_grove",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01fd5500, 0x05fd5540, 0x15555fd0, 0x15555fd0, 0x15555550,
-                0x05555540, 0x01555500, 0x00155000, 0x000a8000, 0x050a8000, 0x000a8000, 0x000a8014,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xffeca5c4, 0xff80565c, 0xffffd5e5],
-        },
-    ),
-    (
-        "cold_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000080, 0x00054080, 0x10101aa8, 0x05400590, 0x00000080,
-                0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000, 0x00000000, 0x00000000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xff608fbb, 0xffa6d5e9, 0xff426785],
-        },
-    ),
-    (
-        "crimson_forest",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00555400, 0x01555500, 0x05555f50, 0x15555f50, 0x15f55550, 0x15f55554,
-                0x15555554, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000, 0x150a8000, 0x150a8154,
-                0x150a8154, 0x00000000,
-            ],
-            colors: [0xffb43e5e, 0xff79464c, 0xfff3ad78],
-        },
-    ),
-    (
-        "dappled_forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x015f5500, 0x055f57c0, 0x155557d0, 0x17d55550, 0x17d57d50,
-                0x05557d40, 0x01555500, 0x0017d000, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xffcf5f21, 0xff6f4a2f, 0xffa4281f],
-        },
-    ),
-    (
-        "dark_forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x05555500, 0x15555550, 0x55555554, 0x55555555, 0x55555555,
-                0x55555554, 0x15555550, 0x05555000, 0x000a8000, 0x000a8ffc, 0x000a8ffc, 0x000a82a0,
-                0x000a82a0, 0x00000000,
-            ],
-            colors: [0xff355c3d, 0xff795338, 0xff52754a],
-        },
-    ),
-    (
-        "deep_cold_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000080, 0x00054080, 0x10101aa8, 0x05400590, 0x00000080,
-                0x00000000, 0x00054000, 0x10121004, 0x05622550, 0x000a8000, 0x000a8000, 0x00020000,
-                0x0ffffff0, 0x00000000,
-            ],
-            colors: [0xff3c608c, 0xff7eafc9, 0xff293f63],
-        },
-    ),
-    (
-        "deep_dark",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01555500, 0x01555540, 0x07555740, 0x076aa750, 0x17aaab50,
-                0x17aaab54, 0x16efae54, 0x16aaaa54, 0x17eaaa54, 0x16aaaf54, 0x16abea54, 0x16aaaa54,
-                0x16aaaa54, 0x00000000,
-            ],
-            colors: [0xff255a61, 0xff132b39, 0xff61d3cf],
-        },
-    ),
-    (
-        "deep_frozen_ocean",
-        BiomePictogram {
-            rows: [
-                0x00800000, 0x00800200, 0x02a00200, 0x02a54a80, 0x1aa81a84, 0x0aa80a90, 0x2aaa2aa0,
-                0x00002aa0, 0x00054000, 0x10121004, 0x05622550, 0x000a8000, 0x000a8000, 0x00020000,
-                0x0ffffff0, 0x00000000,
-            ],
-            colors: [0xff456b96, 0xffc6e7f3, 0xff2e4e72],
-        },
-    ),
-    (
-        "deep_lukewarm_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000,
-                0x00000020, 0x08054020, 0x18121084, 0x06622590, 0x020a8080, 0x080a8020, 0x08020020,
-                0x0ffffff0, 0x00000000,
-            ],
-            colors: [0xff388aa9, 0xff92c4a4, 0xff24627f],
-        },
-    ),
-    (
-        "deep_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x02a00000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000,
-                0x00000000, 0x00054000, 0x10121004, 0x05622550, 0x000a8a80, 0x000a8000, 0x00020000,
-                0x0ffffff0, 0x00000000,
-            ],
-            colors: [0xff346d9f, 0xff6aa7cb, 0xff254b73],
-        },
-    ),
-    (
-        "desert",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x000003f0, 0x00000ffc, 0x00000ffc, 0x00000ffc, 0x0a2803f0, 0x0a280000,
-                0x0a28a000, 0x0aa8a000, 0x0aaaa000, 0x002aa000, 0x00280000, 0x00280000, 0x15555554,
-                0x15555554, 0x00000000,
-            ],
-            colors: [0xffdabb78, 0xff68964f, 0xfff9d764],
-        },
-    ),
-    (
-        "dripstone_caves",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01555500, 0x01555540, 0x0555fd40, 0x056afd50, 0x15aafd50,
-                0x15aab954, 0x16aaba54, 0x16baba54, 0x16baba54, 0x16faaa54, 0x16feaa54, 0x17feaa54,
-                0x17feaa54, 0x00000000,
-            ],
-            colors: [0xffac866b, 0xff38313c, 0xffd1aa81],
-        },
-    ),
-    (
-        "end_barrens",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x04000000,
-                0x15554000, 0x556a9554, 0x05556a50, 0x0157d540, 0x0017d400, 0x00055000, 0x00004000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xffbcb98e, 0xffddd9ac, 0xff8c799f],
-        },
-    ),
-    (
-        "end_highlands",
-        BiomePictogram {
-            rows: [
-                0x0003c000, 0x0003c000, 0x0003ff00, 0x0fc3ff00, 0x00c00f00, 0x00c00f00, 0x00c00f00,
-                0x01d55f00, 0x05555500, 0x15555550, 0x5aaaaaa4, 0x15555550, 0x05555540, 0x01555500,
-                0x00555400, 0x00155000,
-            ],
-            colors: [0xffccc88d, 0xffeae3ad, 0xffa17cc3],
-        },
-    ),
-    (
-        "end_midlands",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x002aa800, 0x016aa800, 0x05555500,
-                0x15555550, 0x5aaaaaa4, 0x15555550, 0x05555540, 0x015fd500, 0x005fd400, 0x00155000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xffc7c28d, 0xffe3dfb2, 0xff9982b6],
-        },
-    ),
-    (
-        "eroded_badlands",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00054000, 0x00054000, 0x00054000, 0x00054000, 0x00054150, 0x00054150,
-                0x15054150, 0x15155150, 0x3f3ff3f0, 0x15155554, 0x55555554, 0xaaaaaaa8, 0x55555554,
-                0x55555554, 0x00000000,
-            ],
-            colors: [0xffca8953, 0xffaa5039, 0xfff0d3a2],
-        },
-    ),
-    (
-        "flower_forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555500, 0x00155000, 0x000a8000, 0x000a80f0, 0x0f0a80f0, 0x0f0aa800,
-                0x000aa800, 0x00000000,
-            ],
-            colors: [0xff539e62, 0xffec9bb8, 0xfff5d06b],
-        },
-    ),
-    (
-        "forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555500, 0x00155000, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff4ca45c, 0xff91653f, 0xff86c16b],
-        },
-    ),
-    (
-        "frozen_ocean",
-        BiomePictogram {
-            rows: [
-                0x00800000, 0x00800200, 0x02a00200, 0x02a54a80, 0x1aa81a84, 0x0aa80a90, 0x2aaa2aa0,
-                0x00002aa0, 0x00054000, 0x10101004, 0x05400550, 0x00000000, 0x00000000, 0x00000000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xff77adcd, 0xffe3f9ff, 0xff52758e],
-        },
-    ),
-    (
-        "frozen_peaks",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00020000, 0x00068000, 0x000a8000, 0x001aa000, 0x002ba000, 0x006ba800,
-                0x00ae9800, 0x015d9600, 0x01656500, 0x05b56540, 0x05956540, 0x16d55950, 0x16555950,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xff88c9e6, 0xffe9fbff, 0xff498ba8],
-        },
-    ),
-    (
-        "frozen_river",
-        BiomePictogram {
-            rows: [
-                0x01555400, 0x00556400, 0x00569400, 0x00195400, 0x00165400, 0x00059500, 0x00016540,
-                0x00005950, 0x00001554, 0x00000555, 0x00001594, 0x00005654, 0x00005950, 0x00016550,
-                0x00055540, 0x00155540,
-            ],
-            colors: [0xffa0d9ef, 0xffe6f8ff, 0xff678ca7],
-        },
-    ),
-    (
-        "grove",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01500000, 0x01500400, 0x05f41500, 0x0f5f1500, 0x3555d540,
-                0x15555540, 0x55555550, 0x55555550, 0x55555554, 0x55555555, 0x02a55555, 0x02a55555,
-                0x3ffffffc, 0x3ffffffc,
-            ],
-            colors: [0xff679587, 0xff937359, 0xffe3f3ef],
-        },
-    ),
-    (
-        "ice_spikes",
-        BiomePictogram {
-            rows: [
-                0x00080000, 0x00080000, 0x000a0000, 0x000a0100, 0x002e0100, 0x042e0140, 0x042e8540,
-                0x052e8540, 0x152e8540, 0x152ba550, 0x156ba550, 0x156ba550, 0x556ba550, 0x555ba954,
-                0x555aa954, 0x00000000,
-            ],
-            colors: [0xff92cfe8, 0xffe5faff, 0xff4d86ae],
-        },
-    ),
-    (
-        "jagged_peaks",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00020000, 0x00068000, 0x000a8000, 0x001aa000, 0x002ba080, 0x006ba880,
-                0x00ae5aa0, 0x015d56a0, 0x01755ff8, 0x05755ffc, 0x05d57ffc, 0x15d57fff, 0x1755ffff,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xff8b969f, 0xfff2f8fc, 0xff56626d],
-        },
-    ),
-    (
-        "jungle",
-        BiomePictogram {
-            rows: [
-                0x00155400, 0x01555500, 0x05555540, 0x15555554, 0x15555555, 0x17555555, 0x07555555,
-                0x03555555, 0x03155555, 0x03055555, 0x03095555, 0x030a5555, 0x030a8554, 0x030a82a0,
-                0x000a82a0, 0x00000000,
-            ],
-            colors: [0xff31834b, 0xff8b6945, 0xff75ba4c],
-        },
-    ),
-    (
-        "lukewarm_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000,
-                0x00000020, 0x08054020, 0x18101084, 0x06400590, 0x02000080, 0x08000020, 0x08000020,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xff55bbd9, 0xffb0dbaf, 0xff3389b9],
-        },
-    ),
-    (
-        "lush_caves",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01555500, 0x01555540, 0x05555540, 0x056e9550, 0x15bf9950,
-                0x15ae9954, 0x16a69a54, 0x16a6aa54, 0x16a6aa54, 0x16a6aa54, 0x16aaaa54, 0x16555554,
-                0x16555554, 0x00000000,
-            ],
-            colors: [0xff719e57, 0xff303e39, 0xffe8a7cb],
-        },
-    ),
-    (
-        "mangrove_swamp",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15569550, 0x15569550, 0x15555550,
-                0x05555540, 0x01555540, 0x01155040, 0x010a8040, 0x002aa000, 0x3f8a88fc, 0x008a8800,
-                0x2a0a82a0, 0x3ffffffc,
-            ],
-            colors: [0xff568751, 0xff875144, 0xff75b7a2],
-        },
-    ),
-    (
-        "meadow",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000540, 0x00001550, 0x00001650,
-                0x01501550, 0x05540540, 0x05940300, 0x05540300, 0x01530330, 0x00c33330, 0x00ffffc0,
-                0x3ffffffc, 0xffffffff,
-            ],
-            colors: [0xff91ba5d, 0xfff5d8ea, 0xff659c47],
-        },
-    ),
-    (
-        "mushroom_fields",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00155000, 0x01555500, 0x05556940, 0x15a56950, 0x15a55550, 0x05555540,
-                0x05555540, 0x05555540, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000,
-                0x3ffffff0, 0x00000000,
-            ],
-            colors: [0xffce6468, 0xfff4e7cd, 0xff957b98],
-        },
-    ),
-    (
-        "nether_wastes",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00040000, 0x0a940000, 0x0a950100, 0x15550140,
-                0x15554550, 0x15554554, 0x15555554, 0x15f55554, 0x3ffd7754, 0x357fffd4, 0x155fd5fc,
-                0x15575574, 0x00000000,
-            ],
-            colors: [0xffc4594c, 0xff803a3b, 0xffffad4c],
-        },
-    ),
-    (
-        "ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x02a00000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000,
-                0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000a80, 0x00000000, 0x00000000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xff529dce, 0xff8bd0eb, 0xff32759f],
-        },
-    ),
-    (
-        "old_growth_birch_forest",
-        BiomePictogram {
-            rows: [
-                0x00155400, 0x00555500, 0x01555540, 0x05555540, 0x15555550, 0x15555550, 0x15569550,
-                0x0557d540, 0x01569500, 0x00169000, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff87b453, 0xffe8e4d1, 0xff4e5945],
-        },
-    ),
-    (
-        "old_growth_pine_taiga",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x00054000, 0x00054000, 0x00155000, 0x00155000, 0x00555400,
-                0x005a9400, 0x015a9500, 0x055a9540, 0x055a9540, 0x155a9550, 0x000a83fc, 0x000a8ff0,
-                0x000a8ff0, 0x00000000,
-            ],
-            colors: [0xff597a4a, 0xff886646, 0xffa1a15d],
-        },
-    ),
-    (
-        "old_growth_spruce_taiga",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010400, 0x00055500, 0x00455500, 0x01555540, 0x01555540, 0x05555550,
-                0x05555550, 0x15555554, 0x15555555, 0x55555555, 0x55555555, 0x55555a00, 0x55555600,
-                0x3ffffffc, 0x00000000,
-            ],
-            colors: [0xff3f694e, 0xff806243, 0xff88a15e],
-        },
-    ),
-    (
-        "pale_garden",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555540, 0x01155040, 0x010a8040, 0x000ec040, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xffb6b9a5, 0xffbcb3a1, 0xffe69d54],
-        },
-    ),
-    (
-        "plains",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00400040,
-                0x00400040, 0x01100110, 0x01100110, 0x01340300, 0x03330330, 0x00c33330, 0x00c0c0c0,
-                0x3ffffffc, 0x00000000,
-            ],
-            colors: [0xffa6d45c, 0xfffff1bb, 0xff548f46],
-        },
-    ),
-    (
-        "river",
-        BiomePictogram {
-            rows: [
-                0x01555400, 0x00555400, 0x0057d4a8, 0x001574a8, 0x001554a8, 0x000555a8, 0x00015540,
-                0x00005550, 0x00001554, 0x2aa00555, 0x2aa01554, 0x2aa05554, 0x2aa05550, 0x2aa15550,
-                0x00055540, 0x00155540,
-            ],
-            colors: [0xff69b7e9, 0xff9dbe66, 0xff447eab],
-        },
-    ),
-    (
-        "savanna",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00015554, 0x00015554, 0x15555554, 0x1555a000,
-                0x00028000, 0x00028000, 0x00028000, 0x00028000, 0x00028000, 0x00028000, 0x3ffffff0,
-                0x3ffffff0, 0x00000000,
-            ],
-            colors: [0xff9da44e, 0xff8c6944, 0xffd8c875],
-        },
-    ),
-    (
-        "savanna_plateau",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00015554, 0x00015554, 0x15555554, 0x1555a000,
-                0x00028000, 0x00028000, 0x03fff000, 0x03fff000, 0x0fffff00, 0x0fffff00, 0x3ffffff0,
-                0x3ffffff0, 0x00000000,
-            ],
-            colors: [0xffa6a44a, 0xff876047, 0xffcdb17a],
-        },
-    ),
-    (
-        "small_end_islands",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00f00000, 0x00f00040, 0x00000150, 0x00001555, 0x00000554,
-                0x02000150, 0x0a800040, 0x2aa80000, 0xaaaa0000, 0x2aa80000, 0x0aa00000, 0x0a800000,
-                0x02000000, 0x00000000,
-            ],
-            colors: [0xffd9d4a0, 0xfff2eabd, 0xff9b7ebf],
-        },
-    ),
-    (
-        "snowy_beach",
-        BiomePictogram {
-            rows: [
-                0xaaa15555, 0xaaa157f5, 0xaa8157f5, 0xaa855555, 0xaa857ffd, 0xaaa15555, 0xaaa15555,
-                0xaaa85555, 0xaaa85555, 0xaaaa1ff5, 0xaaaa1555, 0xaaa85555, 0xaaa85555, 0xaaa85555,
-                0xaaa15555, 0xaaa15555,
-            ],
-            colors: [0xffe1eff3, 0xff78b3d5, 0xffa6b9c3],
-        },
-    ),
-    (
-        "snowy_plains",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000080, 0x00000080, 0x00800aa8, 0x00000080,
-                0x00000080, 0x00000000, 0x00002000, 0x0000a800, 0x000aaa80, 0x156aaaa4, 0x15555554,
-                0x15555554, 0x00000000,
-            ],
-            colors: [0xffd7efff, 0xffffffff, 0xff92b8ce],
-        },
-    ),
-    (
-        "snowy_slopes",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00100000, 0x00140000, 0x00550000, 0x00550000, 0x01654000, 0x01695000,
-                0x016a5400, 0x05aa9400, 0x05aea500, 0x05faa540, 0x3faaa950, 0x16aaaa50, 0x56aaaa94,
-                0x56aaaaa5, 0x00000000,
-            ],
-            colors: [0xffdcebf2, 0xffffffff, 0xff8ba4b7],
-        },
-    ),
-    (
-        "snowy_taiga",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00030000, 0x000dc000, 0x00054000, 0x001fd000, 0x00f57c00, 0x00555400,
-                0x005ff400, 0x03f55f00, 0x05555540, 0x05555540, 0x15555550, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff5c8c80, 0xff87694d, 0xffe3f4f5],
-        },
-    ),
-    (
-        "soul_sand_valley",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x0c000300, 0x0c0003c0, 0x0f0003c0, 0x3f000ff0, 0x3fcaaff0, 0x302aaff0,
-                0x009696f0, 0x00969630, 0x002aa800, 0x155aa554, 0x15555554, 0x15555554, 0x15555554,
-                0x15555554, 0x00000000,
-            ],
-            colors: [0xff8f7766, 0xff594f4e, 0xff72d9d5],
-        },
-    ),
-    (
-        "sparse_jungle",
-        BiomePictogram {
-            rows: [
-                0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x155555d0, 0x155555d0, 0x055555c0,
-                0x015555c0, 0x001550c0, 0x0c0a80c0, 0x3c0a80c0, 0x330a80c0, 0x000a80c0, 0x000a80fc,
-                0x000a80fc, 0x00000000,
-            ],
-            colors: [0xff70a557, 0xff917348, 0xffa5c76d],
-        },
-    ),
-    (
-        "stony_peaks",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x00054000, 0x00054000, 0x00155000, 0x00169000, 0x00569400,
-                0x005d5400, 0x015d5500, 0x01755500, 0x05755a40, 0x05d55a40, 0x16a55550, 0x17555550,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xffa5a196, 0xffcec8b9, 0xff6d7169],
-        },
-    ),
-    (
-        "stony_shore",
-        BiomePictogram {
-            rows: [
-                0xaaa15555, 0xaaa15555, 0xaa8157f5, 0xaa855ffd, 0xaa855ffd, 0xaaa1f7f5, 0xaaa1f555,
-                0xaaa85555, 0xaaa85555, 0xaaaa17d5, 0xaaaa1ff5, 0xaaa85ff5, 0xaaa857d5, 0xaaa85555,
-                0xaaa15555, 0xaaa15555,
-            ],
-            colors: [0xff949c9e, 0xff70b3d1, 0xffd0d2c9],
-        },
-    ),
-    (
-        "sulfur_caves",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01555500, 0x01555540, 0x057d5540, 0x056aa550, 0x15baa950,
-                0x15baa954, 0x16feae54, 0x16feae54, 0x16febe54, 0x16febf54, 0x17ffff54, 0x17ffff54,
-                0x16aaaa54, 0x00000000,
-            ],
-            colors: [0xffa59958, 0xff47433b, 0xffe8da6e],
-        },
-    ),
-    (
-        "sunflower_plains",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00054000, 0x00165000, 0x001a9000, 0x00165000,
-                0x00054000, 0x03c30000, 0x033f0000, 0x03330300, 0x03330330, 0x00c33330, 0x00c3c0c0,
-                0x3ffffffc, 0x00000000,
-            ],
-            colors: [0xfff3c538, 0xff684524, 0xff629c40],
-        },
-    ),
-    (
-        "swamp",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555540, 0x01155040, 0x010a8040, 0x000a8000, 0x3f0a80fc, 0x000a8000,
-                0x000a8000, 0x3ffffffc,
-            ],
-            colors: [0xff789549, 0xff826348, 0xff58938c],
-        },
-    ),
-    (
-        "taiga",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x00054000, 0x00054000, 0x00155000, 0x00155000, 0x00555400,
-                0x00555400, 0x01555500, 0x05555540, 0x05555540, 0x15555550, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff487e63, 0xff8c6748, 0xff96b18b],
-        },
-    ),
-    (
-        "the_end",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x003ff000, 0x003ff000, 0x000fc000, 0x000fc000, 0x000fc000, 0x000fc000,
-                0x015fd400, 0x055fd500, 0x155fd550, 0x5aaaaaa4, 0x15555550, 0x05555540, 0x01555500,
-                0x00555400, 0x00155000,
-            ],
-            colors: [0xffd7d49e, 0xffefe8ba, 0xffa587cf],
-        },
-    ),
-    (
-        "the_void",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x15000054, 0x10000004, 0x10000004, 0x10000004, 0x00000000, 0x00000000,
-                0x00028000, 0x00028000, 0x00000000, 0x00000000, 0x10000004, 0x10000004, 0x10000004,
-                0x15400154, 0x00000000,
-            ],
-            colors: [0xff9b89bd, 0xffd2c3e9, 0xff514867],
-        },
-    ),
-    (
-        "warm_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000028,
-                0x000002a8, 0x0f0542a8, 0x1f101284, 0x0ffc0690, 0x0ffc0280, 0x003c0280, 0x003c0280,
-                0x003c0000, 0x00000000,
-            ],
-            colors: [0xff48cec5, 0xfff0b27d, 0xffc7649c],
-        },
-    ),
-    (
-        "warped_forest",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00555400, 0x01555500, 0x05555f50, 0x15555f50, 0x15f55550, 0x15f55554,
-                0x15555554, 0x040a8010, 0x040a8010, 0x040a8010, 0x000a8010, 0x000a8010, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff37ad9a, 0xff535078, 0xff92d4b1],
-        },
-    ),
-    (
-        "windswept_forest",
-        BiomePictogram {
-            rows: [
-                0x3ff00000, 0x00010000, 0x00054ffc, 0x00054000, 0x00155000, 0x00155000, 0x00555400,
-                0x00555400, 0x01555500, 0x05555540, 0x05555740, 0x15557fd0, 0x000bfff0, 0x00fffff0,
-                0x0ffffffc, 0xffffffff,
-            ],
-            colors: [0xff628f61, 0xff977757, 0xffb8c4bd],
-        },
-    ),
-    (
-        "windswept_gravelly_hills",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x00054000, 0x00054000, 0x00155000, 0x00175080, 0x00575480,
-                0x005d56a0, 0x015d56a0, 0x01759ff8, 0x05755ffc, 0x05e57ffc, 0x15d57eff, 0x1655efff,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xff9b9b98, 0xffd1d0c9, 0xff686c70],
-        },
-    ),
-    (
-        "windswept_hills",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x2aa54000, 0x00054aa8, 0x00155000, 0x00175080, 0x00575480,
-                0x005d56a0, 0x015d56a0, 0x01755ff8, 0x05755ffc, 0x05d57ffc, 0x15d57fff, 0x1755ffff,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xff82907d, 0xffc3c9c5, 0xff607260],
-        },
-    ),
-    (
-        "windswept_savanna",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x15540000, 0x00000000, 0x55415554, 0x00015554, 0x15555554, 0x1555a000,
-                0x00028000, 0x00028000, 0x00028c00, 0x0002bf00, 0x0002bfc0, 0x0002ffc0, 0x3ffffff0,
-                0x3ffffffc, 0x000fffff,
-            ],
-            colors: [0xff9a9c52, 0xff826047, 0xffb3aa8a],
-        },
-    ),
-    (
-        "wooded_badlands",
-        BiomePictogram {
-            rows: [
-                0x00fffc00, 0x00fffc00, 0x00fffc00, 0x00020000, 0x01565400, 0x01565400, 0x05555400,
-                0x05555400, 0x05555554, 0x0ffffffc, 0x15555554, 0x15555554, 0x2aaaaaa8, 0x55555554,
-                0x55555554, 0x00000000,
-            ],
-            colors: [0xffc47b47, 0xffa94f37, 0xff64834b],
-        },
-    ),
+pub static BIOME_ICON_IDS: &[&str] = &[
+    "badlands",
+    "bamboo_jungle",
+    "basalt_deltas",
+    "beach",
+    "birch_forest",
+    "cherry_grove",
+    "cold_ocean",
+    "crimson_forest",
+    "dappled_forest",
+    "dark_forest",
+    "deep_cold_ocean",
+    "deep_dark",
+    "deep_frozen_ocean",
+    "deep_lukewarm_ocean",
+    "deep_ocean",
+    "desert",
+    "dripstone_caves",
+    "end_barrens",
+    "end_highlands",
+    "end_midlands",
+    "eroded_badlands",
+    "flower_forest",
+    "forest",
+    "frozen_ocean",
+    "frozen_peaks",
+    "frozen_river",
+    "grove",
+    "ice_spikes",
+    "jagged_peaks",
+    "jungle",
+    "lukewarm_ocean",
+    "lush_caves",
+    "mangrove_swamp",
+    "meadow",
+    "mushroom_fields",
+    "nether_wastes",
+    "ocean",
+    "old_growth_birch_forest",
+    "old_growth_pine_taiga",
+    "old_growth_spruce_taiga",
+    "pale_garden",
+    "plains",
+    "river",
+    "savanna",
+    "savanna_plateau",
+    "small_end_islands",
+    "snowy_beach",
+    "snowy_plains",
+    "snowy_slopes",
+    "snowy_taiga",
+    "soul_sand_valley",
+    "sparse_jungle",
+    "stony_peaks",
+    "stony_shore",
+    "sulfur_caves",
+    "sunflower_plains",
+    "swamp",
+    "taiga",
+    "the_end",
+    "the_void",
+    "warm_ocean",
+    "warped_forest",
+    "windswept_forest",
+    "windswept_gravelly_hills",
+    "windswept_hills",
+    "windswept_savanna",
+    "wooded_badlands",
 ];
+
+/// Map a full biome identifier (`minecraft:<name>`) to its PNG icon stem, or `"unknown"`.
+pub fn biome_icon_id(id: Option<&str>) -> &'static str {
+    id.and_then(|id| id.strip_prefix("minecraft:"))
+        .and_then(|name| {
+            BIOME_ICON_IDS
+                .binary_search(&name)
+                .ok()
+                .map(|i| BIOME_ICON_IDS[i])
+        })
+        .unwrap_or("unknown")
+}
 
 /// Portal-scale coordinates. Scale continuous X/Z before flooring, including
 /// negative coordinates; Y is unchanged. The End has no such portal mapping.
@@ -2395,6 +2203,24 @@ const MAX_TOTAL_WAYPOINTS: usize = 4096;
 
 /// A deliberately small RGB neighbourhood, independent of alpha. Labels do
 /// not depend on camera/distance, so they stay consistent on maps and in 3D.
+pub fn draw_waypoint_skull(at: [f32; 2], size: f32, mut fill: impl FnMut([f32; 4], u32)) {
+    let u = size / 8.0;
+    let bone = 0xffe9e6dc;
+    let socket = 0xff14171c;
+    fill([at[0] - 3.0 * u, at[1] - 3.0 * u, 6.0 * u, 5.0 * u], bone);
+    fill([at[0] - 2.0 * u, at[1] + 2.0 * u, 4.0 * u, 1.5 * u], bone);
+    for x in [-2.0, 0.75] {
+        fill([at[0] + x * u, at[1] - 1.5 * u, 1.25 * u, 1.75 * u], socket);
+    }
+    fill(
+        [at[0] - 0.5 * u, at[1] + 0.5 * u, 1.0 * u, 1.25 * u],
+        socket,
+    );
+    for x in [-1.0, 0.5] {
+        fill([at[0] + x * u, at[1] + 2.0 * u, 0.5 * u, 1.5 * u], socket);
+    }
+}
+
 pub fn similar_waypoint_colors(a: u32, b: u32) -> bool {
     [16, 8, 0]
         .into_iter()
@@ -2621,6 +2447,126 @@ pub struct Waypoint {
     pub biome: Option<String>,
     /// Whether this point's marker is drawn in the 3D world (through walls).
     pub show_3d: bool,
+}
+
+/// Human-readable chat format for waypoints shared between clients.
+pub mod waypoint_chat {
+    use super::{Dimension, Waypoint};
+
+    const PREFIX: &str = "[MWP1 ";
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SharedWaypoint {
+        pub dimension: Dimension,
+        pub at: [i32; 3],
+        pub color: u32,
+        pub name: String,
+    }
+
+    impl SharedWaypoint {
+        pub fn from_waypoint(waypoint: &Waypoint) -> Self {
+            Self {
+                dimension: waypoint.dimension,
+                at: [waypoint.x, waypoint.y, waypoint.z],
+                color: waypoint.color,
+                name: waypoint.name.clone(),
+            }
+        }
+
+        pub fn encode(&self) -> String {
+            let [x, y, z] = self.at;
+            let name = Waypoint::clean_name(&self.name)
+                .replace('%', "%25")
+                .replace(']', "%5D");
+            format!(
+                "{PREFIX}{} {x} {y} {z} {:06x} | {name}]",
+                self.dimension.name(),
+                self.color & 0xffffff,
+            )
+        }
+
+        /// Read the first framed offer in the visible line, including vanilla
+        /// chat prefixes or private-message decoration around the body.
+        pub fn decode(line: &str) -> Option<Self> {
+            let (_, tail) = line.split_once(PREFIX)?;
+            let (body, _) = tail.split_once(']')?;
+            if body.len() > 245 || body.chars().any(char::is_control) {
+                return None;
+            }
+            let (header, name) = body.split_once(" | ")?;
+            let mut fields = header.split_ascii_whitespace();
+            let dimension = match fields.next()? {
+                "overworld" => Dimension::Overworld,
+                "nether" => Dimension::Nether,
+                "end" => Dimension::End,
+                _ => return None,
+            };
+            let x = fields.next()?.parse::<i32>().ok()?;
+            let y = fields.next()?.parse::<i32>().ok()?;
+            let z = fields.next()?.parse::<i32>().ok()?;
+            let color = fields.next()?;
+            if color.len() != 6
+                || !color.bytes().all(|b| b.is_ascii_hexdigit())
+                || fields.next().is_some()
+                || x.unsigned_abs() > 30_000_000
+                || z.unsigned_abs() > 30_000_000
+                || name.trim().is_empty()
+            {
+                return None;
+            }
+            let name = name.replace("%5D", "]").replace("%25", "%");
+            Some(Self {
+                dimension,
+                at: [x, y, z],
+                color: u32::from_str_radix(color, 16).ok()?,
+                name: Waypoint::clean_name(&name),
+            })
+        }
+    }
+
+    pub fn valid_recipient(name: &str) -> bool {
+        (1..=16).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn waypoint_round_trips_through_public_and_private_chat() {
+            let waypoint = SharedWaypoint {
+                dimension: Dimension::Nether,
+                at: [-123, 64, 45],
+                color: 0x123456,
+                name: "Баza ] %5D".into(),
+            };
+            let body = waypoint.encode();
+            for line in [
+                format!("<Alex> {body}"),
+                format!("Alex whispers to you: {body}"),
+            ] {
+                assert_eq!(SharedWaypoint::decode(&line), Some(waypoint.clone()));
+            }
+        }
+
+        #[test]
+        fn malformed_messages_and_unsafe_recipients_are_rejected() {
+            for line in [
+                "[MWP1 other 1 2 3 abcdef | Name]",
+                "[MWP1 end 30000001 2 3 abcdef | Name]",
+                "[MWP1 end 1 2 3 zzzzzz | Name]",
+                "[MWP1 end 1 2 3 abcdef | Name",
+                "[MWP1 end 1 2 3 abcdef | ]",
+            ] {
+                assert!(SharedWaypoint::decode(line).is_none(), "{line}");
+            }
+            assert!(valid_recipient("Alex_42"));
+            for name in ["", "@a", "Alex hi", "Alex\n/say hi"] {
+                assert!(!valid_recipient(name));
+            }
+        }
+    }
 }
 
 /// Automatic death waypoints start black so their skull stands out.
@@ -2947,11 +2893,11 @@ impl Controller {
         ));
         labels.push(
             tr(
-                "Cache manager… (in world)",
-                "Менеджер кеша… (в мире)",
-                "Gestion du cache… (en jeu)",
-                "Gestor de caché… (en el mundo)",
-                "Cache-Verwaltung… (im Spiel)",
+                "Saved maps…",
+                "Сохранённые карты…",
+                "Cartes enregistrées…",
+                "Mapas guardados…",
+                "Gespeicherte Karten…",
             )
             .into(),
         );
@@ -3014,17 +2960,36 @@ impl Controller {
     /// Apply one typed SDK choice without overwriting unrelated preferences
     /// that the asynchronous loader or a map control changed.
     pub fn set_option(&self, button: usize, index: usize) -> bool {
-        let Some(selected) = minimap::Settings::options(button).get(index).copied() else {
+        self.apply_option(button, index, false)
+    }
+
+    /// A click on a marker variant also selects that marker's shape. Restoring
+    /// saved options uses set_option so it respects an explicitly chosen shape.
+    pub fn change_option(&self, button: usize, index: usize) -> bool {
+        self.apply_option(button, index, true)
+    }
+
+    fn apply_option(&self, button: usize, index: usize, activate_variant: bool) -> bool {
+        let Some(mut selected) = minimap::Settings::options(button).get(index).copied() else {
             return false;
         };
+        let mut mask = 1 << button;
+        if let Some(kind) = match (activate_variant, button) {
+            (true, 22) => Some(minimap::PlayerMarkerKind::Arrow),
+            (true, 23) => Some(minimap::PlayerMarkerKind::Spear),
+            _ => None,
+        } {
+            selected.player_marker = kind;
+            mask |= 1 << 21;
+        }
         let notify = self.notify.lock().unwrap_or_else(|e| e.into_inner());
         let Some(notify) = notify.as_ref() else {
             return false;
         };
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let previous = state.settings;
-        state.settings.overlay(selected, 1 << button);
-        state.touched |= 1 << button;
+        state.settings.overlay(selected, mask);
+        state.touched |= mask;
         if state.settings != previous || !state.loaded {
             state.revision += 1;
         }
@@ -3423,8 +3388,8 @@ fn write_profile(
 
 static CONTROLLER: OnceLock<Controller> = OnceLock::new();
 
-pub fn initialize(directory: PathBuf) -> &'static Controller {
-    CONTROLLER.get_or_init(|| Controller::open(directory))
+pub fn initialize(directory: impl Into<PathBuf>) -> &'static Controller {
+    CONTROLLER.get_or_init(|| Controller::open(directory.into()))
 }
 
 pub fn shutdown() {
@@ -3834,8 +3799,9 @@ pub mod container {
     const MAX_RECORD: usize = 1024 * 1024;
     pub const SCHEMA: u32 = 2;
     // Bump when derived image semantics change. Zero is the legacy spelling
-    // of revision 1. Revision 2 changes LOD colour semantics, not raw TIL1 bytes.
-    pub const VISUAL_REVISION: u32 = 2;
+    // of revision 1. Revision 4 signals a saved-world index reference.
+    pub const VISUAL_REVISION: u32 = 3;
+    const SAVED_REFERENCE_REVISION: u32 = 4;
     pub const LOD_PALETTE_REVISION: i32 = 1;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3849,7 +3815,7 @@ pub mod container {
     pub fn compatibility(schema: u32, visual: u32) -> Compatibility {
         if schema < SCHEMA {
             Compatibility::Older(schema)
-        } else if schema > SCHEMA || visual.max(1) > VISUAL_REVISION {
+        } else if schema > SCHEMA || visual.max(1) > SAVED_REFERENCE_REVISION {
             Compatibility::Newer(schema)
         } else if visual.max(1) < VISUAL_REVISION {
             Compatibility::RebuildImages
@@ -3931,6 +3897,17 @@ pub mod container {
         entries: BTreeMap<RecordKey, RecordRef>,
         pages: Vec<Extent>,
     }
+    // Saved terrain references occupy an index entry and no payload pages.
+    const SAVED_CHUNK: u32 = u32::from_le_bytes(*b"SAVE");
+    fn is_saved_reference(key: RecordKey, record: RecordRef) -> bool {
+        matches!(key[0], 1..=3)
+            && matches!(key[1], 0 | 1)
+            && key[5] == 0
+            && record.offset == 0
+            && record.len == 0
+            && record.checksum == SAVED_CHUNK
+    }
+
     pub struct Store {
         lease: ContainerLease,
         world: String,
@@ -4301,7 +4278,7 @@ pub mod container {
                     && header.starts_with(b"MWWRC")
                     && (&header[..8] != b"MWWRC002"
                         || u32_at(&header, 8) != SCHEMA
-                        || u32_at(&header, 44).max(1) > VISUAL_REVISION
+                        || u32_at(&header, 44).max(1) > SAVED_REFERENCE_REVISION
                         || u32_at(&header, 12) & !1 != 0)
                 {
                     return Err(invalid("unsupported container version"));
@@ -4392,14 +4369,16 @@ pub mod container {
                         checksum: u32_at(&page, at + 36),
                         version: 0,
                     };
-                    if value.offset < PREFIX
-                        || !value.offset.is_multiple_of(PAGE as u64)
-                        || value.len as usize > MAX_RECORD
-                        || value.len == 0
-                        || value
-                            .offset
-                            .checked_add(allocated_len(u64::from(value.len))?)
-                            .is_none_or(|end| end > file_len)
+                    if !(u32_at(header, 44) >= SAVED_REFERENCE_REVISION
+                        && is_saved_reference(key, value))
+                        && (value.offset < PREFIX
+                            || !value.offset.is_multiple_of(PAGE as u64)
+                            || value.len as usize > MAX_RECORD
+                            || value.len == 0
+                            || value
+                                .offset
+                                .checked_add(allocated_len(u64::from(value.len))?)
+                                .is_none_or(|end| end > file_len))
                     {
                         return Err(invalid("invalid record extent"));
                     }
@@ -4413,7 +4392,7 @@ pub mod container {
             // Reject overlapping records/pages, including self-overlapping indexes.
             let mut extents = root.pages.clone();
             extents.extend(
-                root.entries.values().map(|r| {
+                root.entries.values().filter(|r| r.len != 0).map(|r| {
                     Extent::new(r.offset, allocated_len(u64::from(r.len)).unwrap()).unwrap()
                 }),
             );
@@ -4434,11 +4413,14 @@ pub mod container {
         pub fn read(&mut self, key: RecordKey) -> io::Result<Option<Vec<u8>>> {
             let _timing = super::profiling::measure("disk-read");
             if let Some(data) = self.pending.get(&key) {
-                return Ok(Some(data.clone()));
+                return Ok((!data.is_empty()).then(|| data.clone()));
             }
             let Some(record) = self.roots[self.current].entries.get(&key).copied() else {
                 return Ok(None);
             };
+            if is_saved_reference(key, record) {
+                return Ok(None);
+            }
             let mut bytes = vec![0; record.len as usize];
             read_at(&mut self.lease.file, record.offset, &mut bytes)?;
             if crc(&bytes) != record.checksum {
@@ -4452,6 +4434,27 @@ pub mod container {
             }
             if bytes.is_empty() || bytes.len() > MAX_RECORD {
                 return Err(invalid("invalid record length"));
+            }
+            self.put_entry(key, bytes)
+        }
+
+        pub(super) fn saved_reference(&self, key: RecordKey) -> bool {
+            if let Some(bytes) = self.pending.get(&key) {
+                return bytes.is_empty();
+            }
+            self.roots[self.current]
+                .entries
+                .get(&key)
+                .is_some_and(|&record| is_saved_reference(key, record))
+        }
+
+        pub(super) fn put_saved_reference(&mut self, key: RecordKey) -> io::Result<()> {
+            self.put_entry(key, Vec::new())
+        }
+
+        fn put_entry(&mut self, key: RecordKey, bytes: Vec<u8>) -> io::Result<()> {
+            if self.poisoned {
+                return Err(invalid("writer needs recovery after an I/O failure"));
             }
             self.next_version = self
                 .next_version
@@ -4577,6 +4580,34 @@ pub mod container {
             }
             result
         }
+        pub(super) fn reclaim_free_pages(&mut self) -> io::Result<()> {
+            let file_len = self.lease.file.metadata()?.len();
+            let protected = self.roots.iter().flat_map(|root| {
+                root.pages.iter().copied().chain(
+                    root.entries
+                        .values()
+                        .filter(|record| record.len != 0)
+                        .map(|record| {
+                            Extent::new(
+                                record.offset,
+                                allocated_len(u64::from(record.len)).unwrap(),
+                            )
+                            .unwrap()
+                        }),
+                )
+            });
+            let free = free_extents(file_len, PREFIX, protected)
+                .ok_or_else(|| invalid("bad free-space view"))?;
+            for extent in free {
+                if extent.end == file_len {
+                    self.lease.file.set_len(extent.start)?;
+                } else {
+                    punch_free_pages(&self.lease.file, extent);
+                }
+            }
+            Ok(())
+        }
+
         fn commit_inner(&mut self) -> io::Result<()> {
             let _timing = super::profiling::measure("commit");
             #[cfg(test)]
@@ -4593,7 +4624,7 @@ pub mod container {
                 root.pages
                     .iter()
                     .copied()
-                    .chain(root.entries.values().map(|r| {
+                    .chain(root.entries.values().filter(|r| r.len != 0).map(|r| {
                         Extent::new(r.offset, allocated_len(u64::from(r.len)).unwrap()).unwrap()
                     }))
             });
@@ -4614,6 +4645,19 @@ pub mod container {
                 pages: Vec::new(),
             };
             for (&key, bytes) in &self.pending {
+                if bytes.is_empty() {
+                    let record = RecordRef {
+                        offset: 0,
+                        len: 0,
+                        checksum: SAVED_CHUNK,
+                        version: self.pending_versions[&key],
+                    };
+                    if !is_saved_reference(key, record) {
+                        return Err(invalid("invalid saved terrain reference"));
+                    }
+                    root.entries.insert(key, record);
+                    continue;
+                }
                 let extent = allocate(allocated_len(bytes.len() as u64)?)?;
                 write_with_budget(&mut self.lease.file, extent.start, bytes, &mut write_budget)?;
                 root.entries.insert(
@@ -4664,7 +4708,12 @@ pub mod container {
             put64(&mut header, 24, root.pages.first().map_or(0, |e| e.start));
             put64(&mut header, 32, root.entries.len() as u64);
             put32(&mut header, 40, self.world.len() as u32);
-            put32(&mut header, 44, VISUAL_REVISION);
+            let revision = if root.entries.values().any(|record| record.len == 0) {
+                SAVED_REFERENCE_REVISION
+            } else {
+                VISUAL_REVISION
+            };
+            put32(&mut header, 44, revision);
             header[48..48 + self.world.len()].copy_from_slice(self.world.as_bytes());
             seal(&mut header);
             write_with_budget(
@@ -4676,12 +4725,39 @@ pub mod container {
             self.lease.file.sync_all()?;
             self.roots[slot] = root;
             self.current = slot;
-            self.visual_revision = VISUAL_REVISION;
+            self.visual_revision = revision;
             self.pending.clear();
             self.pending_versions.clear();
             Ok(())
         }
     }
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn punch_free_pages(file: &File, extent: Extent) {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn fallocate(
+                fd: std::ffi::c_int,
+                mode: std::ffi::c_int,
+                offset: i64,
+                len: i64,
+            ) -> std::ffi::c_int;
+        }
+        let (Ok(offset), Ok(len)) = (
+            i64::try_from(extent.start),
+            i64::try_from(extent.byte_len()),
+        ) else {
+            return;
+        };
+        // The descriptor owns the exclusive cache lease and neither committed
+        // root references this range. Filesystems without hole punching reuse
+        // the same pages as free extents on a future commit.
+        const KEEP_SIZE_AND_PUNCH_HOLE: std::ffi::c_int = 3;
+        let _ = unsafe { fallocate(file.as_raw_fd(), KEEP_SIZE_AND_PUNCH_HOLE, offset, len) };
+    }
+
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    fn punch_free_pages(_file: &File, _extent: Extent) {}
+
     #[cfg(test)]
     super::super::minimap_container_tests::define_tests!();
 }
@@ -4734,6 +4810,31 @@ pub mod cache_manager {
             ));
         }
         Ok(path)
+    }
+
+    /// Remove legacy `.mwwr` cache files belonging to local single-player saves
+    /// (`save:...`), leaving server caches (`server:...`) and all other files untouched.
+    pub fn cleanup_local_world_caches(directory: &Path) -> usize {
+        let Ok(snapshot) = scan(directory) else {
+            return 0;
+        };
+        let mut removed = 0usize;
+        for entry in snapshot.entries {
+            let is_local = entry
+                .world
+                .as_deref()
+                .is_some_and(|w| w.starts_with("save:"))
+                || (entry.world.is_none() && entry.file.starts_with("save-"));
+            if !is_local {
+                continue;
+            }
+            if let Some(selection) = entry.deletion
+                && container::delete_selected(directory, &selection).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     pub fn scan(directory: &Path) -> io::Result<Snapshot> {
@@ -4913,7 +5014,7 @@ pub mod maps {
         Gateway,
     }
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub struct Block {
+    pub struct MapBlock {
         pub rgb: u32,
         pub air: bool,
         /// How much this block's colour covers what is below it, 0..=255.
@@ -4925,10 +5026,12 @@ pub mod maps {
         pub hidden: bool,
         /// A water block, whose tint thickens with the depth of the column.
         pub water: bool,
+        /// Colour of a plant occupying the same block as the water.
+        pub aquatic: Option<u32>,
         /// A portal block, recorded as a point on the map.
         pub portal: Option<Portal>,
     }
-    #[derive(Clone)]
+    #[derive(Clone, PartialEq, Eq)]
     pub struct Tile {
         pub pixels: Vec<u8>,
         /// The visible surface height of each column, for relief shading
@@ -4965,6 +5068,44 @@ pub mod maps {
                 & 255
         };
         (channel(16) << 16) | (channel(8) << 8) | channel(0)
+    }
+
+    pub fn is_aquatic_plant(name: &str) -> bool {
+        matches!(
+            name,
+            "minecraft:kelp"
+                | "minecraft:kelp_plant"
+                | "minecraft:seagrass"
+                | "minecraft:tall_seagrass"
+        )
+    }
+
+    /// Thin vegetation drawn as the terrain under it on the map.
+    pub fn hidden_ground_cover(name: &str, classes: &[Arc<str>]) -> bool {
+        matches!(
+            name,
+            "minecraft:tall_grass"
+                | "minecraft:large_fern"
+                | "minecraft:grass"
+                | "minecraft:short_grass"
+                | "minecraft:fern"
+                | "minecraft:short_dry_grass"
+                | "minecraft:tall_dry_grass"
+                | "minecraft:bush"
+                | "minecraft:firefly_bush"
+                | "minecraft:dead_bush"
+                | "minecraft:leaf_litter"
+        ) || !is_aquatic_plant(name)
+            && classes.iter().any(|class| {
+                matches!(
+                    class.as_ref(),
+                    "TallGrassBlock"
+                        | "DryVegetationBlock"
+                        | "BushBlock"
+                        | "FireflyBushBlock"
+                        | "LeafLitterBlock"
+                )
+            })
     }
 
     /// Whether a block's map colour needs the biome's grass tint.
@@ -5013,6 +5154,12 @@ pub mod maps {
     /// steps instead of looking one block deep everywhere.
     fn water_alpha(depth: u32) -> u8 {
         (70 + depth.saturating_mul(10)).min(190) as u8
+    }
+
+    fn aquatic_color(water: u32, plant: Option<(u32, u32)>) -> u32 {
+        plant.map_or(water, |(plant, depth)| {
+            blend(water, plant, (152 / (1 + depth / 3)) as u8)
+        })
     }
     pub fn lod_water_color(
         base: Option<u32>,
@@ -5071,7 +5218,7 @@ pub mod maps {
     /// Resolve the biome at the visible top of each column, including water,
     /// from the same snapshot as its terrain, before the game unloads it.
     pub fn sample_with_biomes(
-        mut block: impl FnMut(i32, i32, i32) -> Block,
+        mut block: impl FnMut(i32, i32, i32) -> MapBlock,
         top: impl Fn(i32, i32) -> i32,
         chunk: [i32; 2],
         minimum: i32,
@@ -5102,6 +5249,7 @@ pub mod maps {
                 let mut base_y = None;
                 let mut water_depth = 0u32;
                 let mut water_layer = None;
+                let mut aquatic = None;
                 for y in (minimum..=ceiling).rev() {
                     let b = block(wx, y, wz);
                     if b.air || b.hidden {
@@ -5119,6 +5267,9 @@ pub mod maps {
                         top_y = Some(y);
                     }
                     if b.water {
+                        if let Some(plant) = b.aquatic {
+                            aquatic.get_or_insert((plant, water_depth));
+                        }
                         water_depth += 1;
                     }
                     if b.alpha > 0 && b.rgb != 0 {
@@ -5153,16 +5304,30 @@ pub mod maps {
                 {
                     overlays[index] = Some((rgb, water_alpha(water_depth)));
                 }
+                // Composite the plant into the water layer, leaving any
+                // glass above it and the seabed relief below it intact.
+                let tint = |index, rgb| {
+                    if water_layer == Some(index) {
+                        aquatic_color(rgb, aquatic)
+                    } else {
+                        rgb
+                    }
+                };
                 let color = match base {
                     Some(base) => overlays[..layer_count]
                         .iter()
+                        .enumerate()
                         .rev()
-                        .flatten()
-                        .fold(base, |color, (rgb, alpha)| blend(color, *rgb, *alpha)),
+                        .filter_map(|(index, overlay)| {
+                            overlay.map(|(rgb, alpha)| (index, rgb, alpha))
+                        })
+                        .fold(base, |color, (index, rgb, alpha)| {
+                            tint(index, blend(color, rgb, alpha))
+                        }),
                     // No floor in the sampled column (open ocean): the lowest
                     // overlay is the surface instead of an unknown pixel.
                     None if layer_count > 0 => overlays[layer_count - 1]
-                        .map(|(rgb, _)| rgb)
+                        .map(|(rgb, _)| tint(layer_count - 1, rgb))
                         .unwrap_or_default(),
                     None => continue,
                 };
@@ -5502,6 +5667,17 @@ pub mod maps {
         pub biome: Option<Arc<str>>,
     }
     impl Coverage {
+        pub fn detailed_height(
+            &self,
+            dimension: Dimension,
+            layer: Layer,
+            at: [i32; 2],
+        ) -> Option<i32> {
+            let key = (dimension, layer, at[0].div_euclid(16), at[1].div_euclid(16));
+            let tile = self.detailed_data.get(&key)?;
+            let cell = (at[1].rem_euclid(16) * 16 + at[0].rem_euclid(16)) as usize;
+            (tile.pixels.get(cell * 4 + 3).copied().unwrap_or(0) != 0).then(|| tile.heights[cell])
+        }
         pub fn detailed_biome(
             &self,
             dimension: Dimension,
@@ -5637,10 +5813,41 @@ pub mod maps {
         pub slots: Vec<usize>,
         sources: BTreeMap<VisualKey, [VisualSource; 3]>,
         locations: BTreeMap<VisualKey, usize>,
+        derived: BTreeSet<LodKey>,
         scope: (u64, Dimension, Layer),
         pub prepared_tiles: usize,
         pub pages: Vec<Arc<AtlasPage>>,
         pub draw_order: Vec<usize>,
+    }
+    impl TerrainAtlas {
+        pub fn matches_scope(&self, session: u64, dimension: Dimension, layer: Layer) -> bool {
+            self.scope == (session, dimension, layer)
+        }
+
+        #[cfg(test)]
+        pub fn test_atlas(
+            pages: Vec<Arc<AtlasPage>>,
+            chunks: Vec<[i32; 2]>,
+            slots: Vec<usize>,
+            draw_order: Vec<usize>,
+        ) -> Self {
+            Self {
+                pixels: Vec::new(),
+                height: 64,
+                chunks,
+                coarse: Vec::new(),
+                region: [0, 0, 16, 16],
+                width: 1024,
+                slots,
+                sources: BTreeMap::new(),
+                locations: BTreeMap::new(),
+                derived: BTreeSet::new(),
+                scope: (0, Dimension::Overworld, Layer::Surface),
+                prepared_tiles: 0,
+                pages,
+                draw_order,
+            }
+        }
     }
     pub struct AtlasPage {
         pub pixels: Vec<u8>,
@@ -5696,6 +5903,7 @@ pub mod maps {
                 worker: Some(worker),
             })
         }
+        #[cfg(test)]
         fn submit(
             &self,
             tile: Arc<Tile>,
@@ -6088,16 +6296,35 @@ pub mod maps {
     }
     const MAX_TILE_PORTALS: usize = 256 * 3;
     fn tile_bytes(tile: &Tile) -> usize {
+        // Interned biome strings share one `Arc<str>` allocation across columns;
+        // count each unique backing allocation once on the stack (zero heap allocs
+        // for the common <=16 unique biomes per chunk).
+        let mut unique_biome_bytes = 0usize;
+        let mut stack: [Option<*const str>; 16] = [None; 16];
+        let mut stack_len = 0usize;
+        let mut overflow: Vec<*const str> = Vec::new();
+        for s in tile.biomes.iter().flatten() {
+            let ptr = Arc::as_ptr(s);
+            let seen_in_stack = stack[..stack_len]
+                .iter()
+                .flatten()
+                .any(|&p| std::ptr::eq(p, ptr));
+            if seen_in_stack || overflow.iter().any(|&p| std::ptr::eq(p, ptr)) {
+                continue;
+            }
+            if stack_len < stack.len() {
+                stack[stack_len] = Some(ptr);
+                stack_len += 1;
+            } else {
+                overflow.push(ptr);
+            }
+            unique_biome_bytes += s.len() + 32;
+        }
         1024 + 256
             + std::mem::size_of::<Tile>()
             + tile.pixels.capacity()
             + tile.biomes.capacity() * std::mem::size_of::<Option<Arc<str>>>()
-            + tile
-                .biomes
-                .iter()
-                .flatten()
-                .map(|s| s.len() + 32)
-                .sum::<usize>()
+            + unique_biome_bytes
             + tile.portals.capacity() * 32
     }
     fn tile_encode(tile: &Tile) -> io::Result<Vec<u8>> {
@@ -6222,8 +6449,47 @@ pub mod maps {
         }
         Ok(tile)
     }
+    type ReadSavedTile = dyn Fn(Dimension, Layer, [i32; 2]) -> Option<Tile> + Send + Sync;
+
+    #[derive(Clone)]
+    pub struct SavedTileSource {
+        read: Arc<ReadSavedTile>,
+        ready: Arc<dyn Fn() -> bool + Send + Sync>,
+    }
+
+    impl SavedTileSource {
+        pub fn new(
+            read: impl Fn(Dimension, Layer, [i32; 2]) -> Option<Tile> + Send + Sync + 'static,
+            ready: impl Fn() -> bool + Send + Sync + 'static,
+        ) -> Self {
+            Self {
+                read: Arc::new(read),
+                ready: Arc::new(ready),
+            }
+        }
+
+        fn tile(&self, key: RecordKey) -> Option<Tile> {
+            (self.read)(record_dimension(key)?, record_layer(key)?, [key[3], key[4]])
+        }
+    }
+
+    // A live edit can change the material at the same surface height. Keep
+    // its payload until the persisted chunk reproduces its visible sample.
+    fn same_saved_terrain(cached: &Tile, saved: &Tile) -> bool {
+        cached.pixels == saved.pixels
+            && cached.heights == saved.heights
+            && cached.walls == saved.walls
+            && cached.portals == saved.portals
+            && cached
+                .biomes
+                .iter()
+                .enumerate()
+                .all(|(index, biome)| biome.is_none() || saved.biomes.get(index) == Some(biome))
+    }
+
     struct Backing {
         store: Store,
+        saved: Option<SavedTileSource>,
         reads: BTreeMap<RecordKey, (u64, Arc<Tile>)>,
         read_order: BTreeSet<(u64, RecordKey)>,
         read_bytes: usize,
@@ -6244,11 +6510,14 @@ pub mod maps {
                 self.read_order.insert((*stamp, key));
                 return Some(tile.clone());
             }
-            let tile = match self
-                .store
-                .read(key)
-                .and_then(|data| data.map(|b| tile_decode(&b)).transpose())
-            {
+            let record = if self.store.saved_reference(key) {
+                Ok(self.saved.as_ref().and_then(|source| source.tile(key)))
+            } else {
+                self.store
+                    .read(key)
+                    .and_then(|data| data.map(|b| tile_decode(&b)).transpose())
+            };
+            let tile = match record {
                 Ok(Some(tile)) => Arc::new(tile),
                 Ok(None) => return None,
                 Err(e) => {
@@ -6321,7 +6590,7 @@ pub mod maps {
     pub struct CachedColumn {
         pub height: Option<i32>,
         pub biome: Option<Arc<str>>,
-        pub approximate: bool,
+        pub lod: Option<LodKey>,
     }
 
     pub fn map_coordinates(text: &str) -> Option<[i32; 2]> {
@@ -6360,6 +6629,15 @@ pub mod maps {
             directory: &Path,
             file: &str,
             world: &str,
+        ) -> Result<Self, container::LeaseError> {
+            Self::open_with_saved(directory, file, world, None)
+        }
+
+        pub fn open_with_saved(
+            directory: &Path,
+            file: &str,
+            world: &str,
+            saved: Option<SavedTileSource>,
         ) -> Result<Self, container::LeaseError> {
             let path = super::cache_manager::selected_path(directory, file)
                 .map_err(container::LeaseError::Io)?;
@@ -6411,6 +6689,7 @@ pub mod maps {
                 .collect();
             dimensions.sort_by_key(|d| position.is_none_or(|p| p.dimension != d.dimension));
             let mut cache = Cache::from_store(store, 32 * 1024 * 1024)?;
+            cache.attach_saved(saved);
             cache.read_only = true;
             // Prepare only the current view and its target. Derived images
             // missing from the file are rebuilt in memory on demand.
@@ -6476,7 +6755,7 @@ pub mod maps {
                 return Some(CachedColumn {
                     height: (tile.pixels[cell * 4 + 3] != 0).then_some(tile.heights[cell]),
                     biome: tile.biomes.get(cell).cloned().flatten(),
-                    approximate: false,
+                    lod: None,
                 });
             }
             if layer != Layer::Surface {
@@ -6499,7 +6778,7 @@ pub mod maps {
                     return Some(CachedColumn {
                         height: Some(tile.heights[cell]),
                         biome: tile.biomes.get(cell).cloned().flatten(),
-                        approximate: true,
+                        lod: Some(key),
                     });
                 }
             }
@@ -6779,22 +7058,31 @@ pub mod maps {
         read_only: bool,
         lod_current_colors: BTreeSet<(Dimension, LodKey)>,
         tiles: BTreeMap<Key, (u64, Arc<Tile>)>,
+        tile_order: BTreeSet<(u64, Key)>,
         lod_tiles: BTreeMap<(Dimension, LodKey), (u64, Arc<Tile>)>,
+        lod_order: BTreeSet<(u64, Dimension, LodKey)>,
+        tiles_bytes: usize,
         clock: u64,
         backing: Option<RefCell<Backing>>,
+        saved_sweep: Option<RecordKey>,
+        saved_sweep_done: bool,
+        reclaim_saved_pages: bool,
         limit: usize,
         #[cfg(test)]
         paged: bool,
         lod_levels: BTreeMap<Dimension, u32>,
         overviews: Overviews,
+        evicted_tiles: Vec<Key>,
+        known_visible: Vec<Key>,
     }
     impl Cache {
         fn merge_transient(&mut self, transient: &Cache) -> io::Result<()> {
             for (&(dimension, layer, x, z), (_, tile)) in &transient.tiles {
-                self.insert(dimension, layer, [x, z], (**tile).clone());
-                let tile = self.tiles[&(dimension, layer, x, z)].1.clone();
-                self.save(record_key(dimension, layer, x, z), tile)?;
-                self.trim()?;
+                if self.insert(dimension, layer, [x, z], (**tile).clone()) {
+                    let tile = self.tiles[&(dimension, layer, x, z)].1.clone();
+                    self.save(record_key(dimension, layer, x, z), tile)?;
+                    self.trim()?;
+                }
             }
             for (&(dimension, key), (_, tile)) in &transient.lod_tiles {
                 if self.insert_lod(dimension, key, (**tile).clone()) {
@@ -6842,11 +7130,12 @@ pub mod maps {
                 overviews,
                 backing: Some(RefCell::new(Backing {
                     store,
+                    saved: None,
                     reads: BTreeMap::new(),
                     read_order: BTreeSet::new(),
                     read_bytes: 0,
                     clock: 0,
-                    limit: limit / 4,
+                    limit: Self::budget_split(limit).1,
                     error: None,
                     unreadable: BTreeSet::new(),
                 })),
@@ -6854,12 +7143,69 @@ pub mod maps {
                 ..Self::default()
             })
         }
+        /// Splits the configured RAM budget across `(hot_tiles, disk_read_lru, write_buffer)`.
+        /// The write buffer flushes every 5s and stays small (typically 0.1–1 MiB), so capping it
+        /// at 1–4 MiB gives ~75% of the budget to hot terrain tiles instead of 50%.
+        fn budget_split(limit: usize) -> (usize, usize, usize) {
+            if limit == 0 {
+                return (0, 0, 0);
+            }
+            let pending = if limit >= 16 * 1024 * 1024 {
+                (limit / 16).clamp(1024 * 1024, 4 * 1024 * 1024)
+            } else {
+                (limit / 8).max(1)
+            };
+            let read = (limit / 5).max(1).min(limit.saturating_sub(pending));
+            let hot = limit.saturating_sub(read).saturating_sub(pending).max(1);
+            (hot, read, pending)
+        }
+        fn put_tile(&mut self, key: Key, stamp: u64, tile: Arc<Tile>) {
+            let new_bytes = tile_bytes(&tile);
+            if let Some((old_stamp, old_tile)) = self.tiles.insert(key, (stamp, tile)) {
+                self.tile_order.remove(&(old_stamp, key));
+                self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+            }
+            self.tile_order.insert((stamp, key));
+            self.tiles_bytes = self.tiles_bytes.saturating_add(new_bytes);
+        }
+        fn remove_tile(&mut self, key: &Key) -> Option<(u64, Arc<Tile>)> {
+            let (old_stamp, old_tile) = self.tiles.remove(key)?;
+            self.tile_order.remove(&(old_stamp, *key));
+            self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+            Some((old_stamp, old_tile))
+        }
+        fn put_lod_tile(&mut self, key: (Dimension, LodKey), stamp: u64, tile: Arc<Tile>) {
+            let new_bytes = tile_bytes(&tile);
+            if let Some((old_stamp, old_tile)) = self.lod_tiles.insert(key, (stamp, tile)) {
+                self.lod_order.remove(&(old_stamp, key.0, key.1));
+                self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+            }
+            self.lod_order.insert((stamp, key.0, key.1));
+            self.tiles_bytes = self.tiles_bytes.saturating_add(new_bytes);
+        }
+        fn remove_lod_tile(&mut self, key: &(Dimension, LodKey)) -> Option<(u64, Arc<Tile>)> {
+            let (old_stamp, old_tile) = self.lod_tiles.remove(key)?;
+            self.lod_order.remove(&(old_stamp, key.0, key.1));
+            self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+            Some((old_stamp, old_tile))
+        }
+        #[cfg(test)]
+        fn rebuild_tile_accounting(&mut self) {
+            self.tile_order.clear();
+            self.lod_order.clear();
+            let mut total = 0usize;
+            for (&key, (stamp, tile)) in &self.tiles {
+                self.tile_order.insert((*stamp, key));
+                total = total.saturating_add(tile_bytes(tile));
+            }
+            for (&(d, k), (stamp, tile)) in &self.lod_tiles {
+                self.lod_order.insert((*stamp, d, k));
+                total = total.saturating_add(tile_bytes(tile));
+            }
+            self.tiles_bytes = total;
+        }
         fn bytes(&self) -> usize {
-            self.tiles
-                .values()
-                .chain(self.lod_tiles.values())
-                .map(|(_, tile)| tile_bytes(tile))
-                .sum()
+            self.tiles_bytes
         }
         fn flush(&mut self) -> io::Result<()> {
             if self.read_only {
@@ -6878,10 +7224,61 @@ pub mod maps {
                     backing.store.put(VISUAL_CHECKPOINT, marker)?;
                     backing.store.commit()?;
                     self.overviews.modified = false;
+                    if self.reclaim_saved_pages {
+                        // Advance both roots before releasing replaced payloads.
+                        let marker =
+                            self.overviews.checkpoint(
+                                backing.store.generation().checked_add(1).ok_or_else(|| {
+                                    io::Error::other("visual generation overflow")
+                                })?,
+                            );
+                        backing.store.put(VISUAL_CHECKPOINT, marker)?;
+                        backing.store.commit()?;
+                        backing.store.reclaim_free_pages()?;
+                        self.reclaim_saved_pages = false;
+                    }
                 }
             }
             Ok(())
         }
+        fn attach_saved(&mut self, source: Option<SavedTileSource>) {
+            if let Some(backing) = &self.backing {
+                backing.borrow_mut().saved = source;
+            }
+        }
+
+        fn sweep_saved(&mut self) -> io::Result<()> {
+            if self.saved_sweep_done {
+                return Ok(());
+            }
+            let Some(backing) = &self.backing else {
+                return Ok(());
+            };
+            let mut backing = backing.borrow_mut();
+            let Some(source) = backing.saved.clone().filter(|source| (source.ready)()) else {
+                return Ok(());
+            };
+            let keys = backing.store.source_keys_after(self.saved_sweep, 4);
+            self.saved_sweep_done = keys.len() < 4;
+            for key in keys {
+                self.saved_sweep = Some(key);
+                if record_layer(key).is_none() || backing.store.saved_reference(key) {
+                    continue;
+                }
+                let Some(cached) = backing.get(key) else {
+                    continue;
+                };
+                if source
+                    .tile(key)
+                    .is_some_and(|tile| same_saved_terrain(&cached, &tile))
+                {
+                    backing.store.put_saved_reference(key)?;
+                    self.reclaim_saved_pages = true;
+                }
+            }
+            Ok(())
+        }
+
         fn save(&mut self, key: RecordKey, tile: Arc<Tile>) -> io::Result<()> {
             if key[1] == 2 {
                 let visual = Overview {
@@ -6904,7 +7301,8 @@ pub mod maps {
                 {
                     self.overviews.wanted.insert(key);
                 }
-                self.overviews.remember(key, Arc::new(visual), 32768);
+                let capacity = self.overview_capacity();
+                self.overviews.remember(key, Arc::new(visual), capacity);
             }
             self.overviews.mark(key, true);
             if key[1] != 2 {
@@ -6921,7 +7319,21 @@ pub mod maps {
                     backing.read_order.remove(&(stamp, key));
                     backing.read_bytes -= tile_bytes(&old);
                 }
-                backing.store.put(key, tile_encode(&tile)?)?;
+                let saved = record_layer(key).is_some()
+                    && backing
+                        .saved
+                        .as_ref()
+                        .filter(|source| (source.ready)())
+                        .and_then(|source| source.tile(key))
+                        .is_some_and(|saved| same_saved_terrain(&tile, &saved));
+                if saved {
+                    if !backing.store.saved_reference(key) {
+                        self.reclaim_saved_pages |= backing.store.version(key).is_some();
+                        backing.store.put_saved_reference(key)?;
+                    }
+                } else {
+                    backing.store.put(key, tile_encode(&tile)?)?;
+                }
                 backing.unreadable.remove(&key);
             }
             Ok(())
@@ -6930,44 +7342,98 @@ pub mod maps {
             if self.limit == 0 {
                 return Ok(());
             }
+            let (hot_limit, _, pending_limit) = Self::budget_split(self.limit);
             let pending = self
                 .backing
                 .as_ref()
                 .map_or(0, |b| b.borrow().store.pending_bytes());
-            if pending > self.limit / 4 {
+            if pending > pending_limit {
                 self.flush()?;
             }
-            while self.bytes() > self.limit / 2 {
-                let fine = self
-                    .tiles
-                    .iter()
-                    .min_by_key(|(_, (stamp, _))| *stamp)
-                    .map(|(key, (stamp, _))| (*key, *stamp));
-                let coarse = self
-                    .lod_tiles
-                    .iter()
-                    .min_by_key(|(_, (stamp, _))| *stamp)
-                    .map(|(key, (stamp, _))| (*key, *stamp));
+            let limit = if self.backing.is_some() {
+                hot_limit
+            } else {
+                self.limit
+            };
+            if self.tiles_bytes <= limit {
+                return Ok(());
+            }
+            let active_view = self.overviews.goal.map(|(_, d, l, r, _, _, _)| (d, l, r));
+            let mut skipped_visible: Vec<(u64, Key)> = Vec::new();
+            while self.tiles_bytes > limit {
+                // Find the oldest non-visible fine tile in O(log N), deferring visible ones.
+                let fine = loop {
+                    let Some(&(stamp, key)) = self.tile_order.first() else {
+                        break None;
+                    };
+                    let visible = active_view.is_some_and(|(d, l, r)| {
+                        key.0 == d
+                            && key.1 == l
+                            && intersects(r, [i64::from(key.2) * 16, i64::from(key.3) * 16, 16, 16])
+                    });
+                    if visible {
+                        self.tile_order.pop_first();
+                        skipped_visible.push((stamp, key));
+                    } else {
+                        break Some((key, stamp));
+                    }
+                };
+                let coarse = self.lod_order.first().map(|&(stamp, d, k)| ((d, k), stamp));
                 match (fine, coarse) {
                     (Some((key, a)), Some((_, b))) if a <= b => {
-                        self.tiles.remove(&key);
+                        self.remove_tile(&key);
+                        self.evicted_tiles.push(key);
                     }
                     (_, Some((key, _))) => {
-                        self.lod_tiles.remove(&key);
+                        self.remove_lod_tile(&key);
                         self.lod_current_colors.remove(&key);
                     }
                     (Some((key, _)), _) => {
-                        self.tiles.remove(&key);
+                        self.remove_tile(&key);
+                        self.evicted_tiles.push(key);
                     }
                     _ => break,
                 }
             }
+            // If even after evicting all non-visible tiles we still exceed limit,
+            // evict the oldest visible tiles in order and re-insert the rest.
+            let mut idx = 0usize;
+            while self.tiles_bytes > limit && idx < skipped_visible.len() {
+                let (_, key) = skipped_visible[idx];
+                idx += 1;
+                if let Some((_, old_tile)) = self.tiles.remove(&key) {
+                    self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+                    self.evicted_tiles.push(key);
+                }
+            }
+            for entry in skipped_visible.into_iter().skip(idx) {
+                self.tile_order.insert(entry);
+            }
             Ok(())
+        }
+        fn take_evicted_tiles(&mut self) -> Vec<Key> {
+            std::mem::take(&mut self.evicted_tiles)
+        }
+        fn take_known_visible(&mut self) -> Vec<Key> {
+            std::mem::take(&mut self.known_visible)
+        }
+        fn has_detailed(&self, dimension: Dimension, layer: Layer, chunk: [i32; 2]) -> bool {
+            let key = (dimension, layer, chunk[0], chunk[1]);
+            self.tiles.contains_key(&key)
+                || self.backing.as_ref().is_some_and(|b| {
+                    b.borrow()
+                        .store
+                        .version(record_key(dimension, layer, chunk[0], chunk[1]))
+                        .is_some()
+                })
         }
         fn clear_payloads(&mut self) {
             self.lod_current_colors.clear();
             self.tiles.clear();
+            self.tile_order.clear();
             self.lod_tiles.clear();
+            self.lod_order.clear();
+            self.tiles_bytes = 0;
             if let Some(b) = &self.backing {
                 let mut b = b.borrow_mut();
                 b.reads.clear();
@@ -6976,14 +7442,20 @@ pub mod maps {
             }
             self.clock += 1;
         }
+        fn overview_capacity(&self) -> usize {
+            if self.backing.is_some() {
+                ((self.limit / 2).clamp(8 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1)
+            } else {
+                (self.limit.clamp(16 * 1024 * 1024, 128 * 1024 * 1024) / 1680).max(1)
+            }
+        }
         fn overview_get(&mut self, key: RecordKey) -> Option<Arc<Overview>> {
             if self.overviews.bad.contains(&key)
                 || self.overviews.stale && key[1] != 2 && !self.overviews.fresh.contains(&key)
             {
                 return None;
             }
-            let capacity =
-                ((self.limit / 2).clamp(32 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1);
+            let capacity = self.overview_capacity();
             if let Some((_, tile)) = self.overviews.tiles.get(&key) {
                 let tile = tile.clone();
                 self.overviews.remember(key, tile.clone(), capacity);
@@ -7049,7 +7521,7 @@ pub mod maps {
         fn rebuild_overview(
             &mut self,
             key: RecordKey,
-            shading: Option<&Shading>,
+            _shading: Option<&Shading>,
         ) -> io::Result<()> {
             let Some(d) = record_dimension(key) else {
                 return Ok(());
@@ -7057,21 +7529,21 @@ pub mod maps {
             let layer = overview_layer(key);
             let node = footprint(key);
             let mut image = if node.level == 0 {
-                if let Some(tile) = self.tile_at((d, layer, node.x, node.z)) {
-                    let pixels = shading
-                        .and_then(|s| {
-                            s.submit(
-                                tile.clone(),
-                                self.tile_at((d, layer, node.x, node.z.saturating_sub(1))),
-                                self.tile_at((d, layer, node.x.saturating_sub(1), node.z)),
-                            )
-                        })
-                        .and_then(|r| r.recv().ok())
-                        .unwrap_or_else(|| self.shaded_chunk(d, layer, [node.x, node.z]));
+                if self.tile_at((d, layer, node.x, node.z)).is_some() {
+                    let pixels = self.shaded_chunk(d, layer, [node.x, node.z]);
                     Overview {
                         pixels,
                         coverage: [u16::MAX; 256],
                     }
+                } else if self.backing.as_ref().is_some_and(|backing| {
+                    backing
+                        .borrow()
+                        .store
+                        .saved_reference(record_key(d, layer, node.x, node.z))
+                }) {
+                    // A removed or temporarily unreadable save is not known void.
+                    // Retain any existing rendered image as a fallback.
+                    return Ok(());
                 } else {
                     Overview::default()
                 }
@@ -7126,7 +7598,7 @@ pub mod maps {
             {
                 self.overviews.wanted.insert(key);
             }
-            let capacity = (self.limit / 2).clamp(32 * 1024 * 1024, 64 * 1024 * 1024) / 1680;
+            let capacity = self.overview_capacity();
             self.overviews.bad.remove(&key);
             self.overviews.remember(key, Arc::new(image), capacity);
             self.clock += 1;
@@ -7148,11 +7620,11 @@ pub mod maps {
         fn overview_level(view: &View) -> u8 {
             let scale = (view.span[0] / view.width.max(1) as f64)
                 .max(view.span[1] / view.height.max(1) as f64);
-            let mut level = scale.max(1.).log2().floor().clamp(0., 22.) as u8;
-            let region = view.atlas_region();
+            let mut level = (scale / 2.1).max(1.).log2().floor().clamp(0., 22.) as u8;
+            let visible = view.visible_region();
             while level < 22 {
                 let size = (16_i64 << level) as f64;
-                if (region[2] as f64 / size + 2.) * (region[3] as f64 / size + 2.) <= 32768. {
+                if (visible[2] as f64 / size + 1.) * (visible[3] as f64 / size + 1.) <= 6400. {
                     break;
                 }
                 level += 1;
@@ -7222,17 +7694,25 @@ pub mod maps {
                 let mut sources = self.backing.as_ref().map_or_else(Vec::new, |b| {
                     b.borrow()
                         .store
-                        .query(prefix[0], prefix[1], prefix[2], r, 1024)
+                        .query(prefix[0], prefix[1], prefix[2], r, 3072)
                 });
+                let min_cx =
+                    r[0].div_euclid(16)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                let max_cx =
+                    r[0].saturating_add(r[2].saturating_sub(1).max(0))
+                        .div_euclid(16)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
                 sources.extend(
                     self.tiles
-                        .keys()
-                        .filter(|k| {
-                            k.0 == v.dimension
-                                && k.1 == v.layer
-                                && intersects(r, [i64::from(k.2) * 16, i64::from(k.3) * 16, 16, 16])
+                        .range(
+                            (v.dimension, v.layer, min_cx, i32::MIN)
+                                ..=(v.dimension, v.layer, max_cx, i32::MAX),
+                        )
+                        .filter(|(k, _)| {
+                            intersects(r, [i64::from(k.2) * 16, i64::from(k.3) * 16, 16, 16])
                         })
-                        .map(|k| record_key(k.0, k.1, k.2, k.3)),
+                        .map(|(k, _)| record_key(k.0, k.1, k.2, k.3)),
                 );
                 sources.sort_unstable();
                 sources.dedup();
@@ -7241,7 +7721,9 @@ pub mod maps {
                     let dz = i64::from(k[4]) * 16 - v.center[1] as i64;
                     i128::from(dx).pow(2) + i128::from(dz).pow(2)
                 });
-                for source in sources.into_iter().take(1024) {
+                for source in sources.into_iter().take(3072) {
+                    self.known_visible
+                        .push((v.dimension, v.layer, source[3], source[4]));
                     let key = self.seed_visual_source(source);
                     if self.overviews.dirty.contains(&key) {
                         self.overviews.rebuild_order.push_back(key.1);
@@ -7272,29 +7754,37 @@ pub mod maps {
                 return;
             };
             let visible = view.visible_region();
+            let target_visible = target.visible_region();
             let near = view.atlas_region();
             let mut wanted: Vec<_> = self.overviews.wanted.iter().copied().collect();
             wanted.sort_unstable_by_key(|key| {
                 let bounds = footprint(*key).bounds();
                 let onscreen = intersects(visible, bounds);
+                let on_target = intersects(target_visible, bounds);
                 let priority = if onscreen && key[5] >= i32::from(level) + 3 {
-                    // A few coarse records can provide immediate coverage.
+                    // A few coarse records provide immediate backdrop coverage.
                     0
-                } else if onscreen && (key[5] == i32::from(level) || key[1] == 2) {
+                } else if on_target && key[5] == i32::from(fine) && key[1] != 2 {
+                    // Preload the destination zoom's detailed tiles ahead of intermediate
+                    // zoom steps so zooming back in swaps from LOD to full detail immediately.
                     1
-                } else if onscreen {
+                } else if onscreen && key[5] == i32::from(level) && key[1] != 2 {
                     2
-                } else if key[5] == i32::from(fine) && intersects(future, bounds) {
+                } else if onscreen && key[1] != 2 {
                     3
-                } else if intersects(near, bounds) {
+                } else if onscreen {
                     4
-                } else {
+                } else if key[5] == i32::from(fine) && intersects(future, bounds) {
                     5
-                };
-                let center = if priority < 3 {
-                    view.center
+                } else if intersects(near, bounds) {
+                    6
                 } else {
+                    7
+                };
+                let center = if matches!(priority, 1 | 5) {
                     target.center
+                } else {
+                    view.center
                 };
                 (
                     priority,
@@ -7320,9 +7810,11 @@ pub mod maps {
                 .collect();
         }
         fn seed_visual_source(&mut self, source: RecordKey) -> (u8, RecordKey) {
-            let mut key = source;
-            key[1] = if source[1] == 1 { 4 } else { 3 };
-            key[5] = if source[1] == 2 { source[5] } else { 0 };
+            let key = overview_key(
+                record_dimension(source).unwrap_or(Dimension::Player),
+                record_layer(source).unwrap_or(Layer::Surface),
+                footprint(source),
+            );
             let resident = self.overviews.tiles.contains_key(&key);
             let stored = self
                 .backing
@@ -7338,7 +7830,13 @@ pub mod maps {
                 resident || stored
             };
             let tag = (key[5] as u8, key);
-            if !known || self.overviews.dirty.contains(&tag) {
+            let saved_needs_reading = self.backing.as_ref().is_some_and(|backing| {
+                let backing = backing.borrow();
+                backing.saved.is_some()
+                    && backing.store.saved_reference(source)
+                    && !backing.reads.contains_key(&source)
+            });
+            if !known || saved_needs_reading || self.overviews.dirty.contains(&tag) {
                 self.overviews.mark(source, true);
             }
             tag
@@ -7370,7 +7868,7 @@ pub mod maps {
                 self.bound_visual_wanted(view, target);
             }
             let started = Instant::now();
-            self.load_saved_visuals(started, Duration::from_millis(5), 128);
+            self.load_saved_visuals(started, Duration::from_millis(8), 512);
             if !self.overviews.done {
                 let sources = self.backing.as_ref().map_or_else(Vec::new, |b| {
                     b.borrow()
@@ -7388,8 +7886,8 @@ pub mod maps {
                 self.overviews.modified = true;
             }
             let rebuilding = Instant::now();
-            for _ in 0..256 {
-                if rebuilding.elapsed() >= Duration::from_millis(6) {
+            for _ in 0..2048 {
+                if rebuilding.elapsed() >= Duration::from_millis(20) {
                     break;
                 }
                 let next = self
@@ -7424,7 +7922,7 @@ pub mod maps {
                 self.overviews.fresh.clear();
                 self.overviews.modified = true;
             }
-            self.load_saved_visuals(started, Duration::from_millis(12), 128);
+            self.load_saved_visuals(started, Duration::from_millis(16), 1024);
             self.trim()?;
             Ok(())
         }
@@ -7464,6 +7962,8 @@ pub mod maps {
             let _timing = super::profiling::measure("visual-atlas");
             let previous =
                 previous.filter(|p| p.scope == (view.session, view.dimension, view.layer));
+            let visible = view.visible_region();
+            let target_visible = target.visible_region();
             let region = view.atlas_region();
             let future = target.atlas_region();
             let level = Self::overview_level(view);
@@ -7487,47 +7987,75 @@ pub mod maps {
                 .map(|(key, (_, tile))| (*key, tile.clone()))
                 .collect();
             candidates.sort_unstable_by_key(|(k, _)| {
+                let bounds = footprint(*k).bounds();
+                let onscreen = intersects(visible, bounds);
+                let on_target = intersects(target_visible, bounds);
+                let cx = bounds[0] + bounds[2] / 2;
+                let cz = bounds[1] + bounds[3] / 2;
+                let dist = (i128::from(cx) - view.center[0] as i128).pow(2)
+                    + (i128::from(cz) - view.center[1] as i128).pow(2);
+                let priority = if onscreen && k[5] == i32::from(level) {
+                    0
+                } else if on_target && k[5] == i32::from(fine) {
+                    1
+                } else if onscreen && k[5] >= i32::from(level) {
+                    2
+                } else if k[5] >= i32::from(level.max(fine)) + 4 {
+                    3
+                } else if k[5] == i32::from(level) {
+                    4
+                } else {
+                    5
+                };
+                let is_lod = u8::from(k[1] == 2);
                 (
-                    if k[5] >= i32::from(level.max(fine)) + 4 {
-                        0
-                    } else if k[5] == i32::from(fine) && intersects(future, footprint(*k).bounds())
-                    {
-                        1
-                    } else if k[5] == i32::from(level) {
-                        2
-                    } else {
-                        3
-                    },
+                    priority,
+                    is_lod,
+                    dist,
                     std::cmp::Reverse(k[5]),
                     k[1],
                     std::cmp::Reverse(k[2]),
                 )
             });
             let mut nodes: BTreeMap<LodKey, Option<Arc<Overview>>> = BTreeMap::new();
-            for (record, tile) in candidates.into_iter().take(32512) {
+            let mut derived = BTreeSet::new();
+            // Reserve up to 256 slots for coarser onscreen fallback tiles so keeping a finer
+            // detail level at 0.5x / 0.25x zoom never leaves empty edges if > 2,816 fine tiles exist.
+            let mut coarse_fallback: Vec<(RecordKey, Arc<Overview>)> = Vec::new();
+            let mut fine_count = 0usize;
+            for (record, tile) in candidates {
                 let key = footprint(record);
-                if record[1] == 2
-                    && key.level < level.min(fine)
-                    && (key.level + 1..=level.min(fine)).any(|l| {
-                        let shift = l - key.level;
-                        let parent = overview_key(
-                            view.dimension,
-                            view.layer,
-                            LodKey {
-                                x: key.x.div_euclid(1 << shift),
-                                z: key.z.div_euclid(1 << shift),
-                                level: l,
-                            },
-                        );
-                        self.overviews.tiles.contains_key(&parent)
-                            && !self.overviews.dirty.contains(&(l, parent))
-                    })
-                {
+                if key.level == level && fine_count >= 2816 {
+                    continue;
+                }
+                if nodes.len() >= 3072 {
+                    if key.level > level
+                        && coarse_fallback.len() < 256
+                        && intersects(visible, key.bounds())
+                    {
+                        coarse_fallback.push((record, tile));
+                    }
                     continue;
                 }
                 if record[1] == 2 {
                     nodes.entry(key).or_insert(Some(tile));
                 } else {
+                    if key.level == level {
+                        fine_count += 1;
+                    }
+                    derived.insert(key);
+                    nodes.insert(key, Some(tile));
+                }
+            }
+            for (record, tile) in coarse_fallback {
+                let key = footprint(record);
+                if nodes.len() >= 3072 {
+                    break;
+                }
+                if record[1] == 2 {
+                    nodes.entry(key).or_insert(Some(tile));
+                } else {
+                    derived.insert(key);
                     nodes.insert(key, Some(tile));
                 }
             }
@@ -7546,13 +8074,51 @@ pub mod maps {
                     .collect();
                 keep.sort_unstable_by_key(|k| std::cmp::Reverse(k.level));
                 for key in keep {
-                    if nodes.len() >= 32768 {
-                        break;
+                    if old.derived.contains(&key)
+                        && !derived.contains(&key)
+                        && nodes.contains_key(&key)
+                    {
+                        // A newly loaded raw LOD must not replace the composed
+                        // image we can still draw from the previous atlas.
+                        derived.insert(key);
+                        nodes.insert(key, None);
+                        continue;
                     }
-                    nodes.entry(key).or_insert(None);
+                    if nodes.len() >= 3072 {
+                        continue;
+                    }
+                    if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(key) {
+                        entry.insert(None);
+                        if old.derived.contains(&key) {
+                            derived.insert(key);
+                        }
+                    }
                 }
             }
-            let selected: BTreeSet<_> = nodes.keys().copied().collect();
+            nodes.retain(|key, _| {
+                // The chosen overview includes its finer children. While it
+                // is dirty it still has the last complete composition.
+                let bounds = key.bounds();
+                let preferred = if intersects(region, bounds) {
+                    if intersects(future, bounds) {
+                        level.min(fine)
+                    } else {
+                        level
+                    }
+                } else {
+                    fine
+                };
+                derived.contains(key)
+                    || !(key.level + 1..=preferred).any(|level| {
+                        let scale = 1 << (level - key.level);
+                        derived.contains(&LodKey {
+                            x: key.x.div_euclid(scale),
+                            z: key.z.div_euclid(scale),
+                            level,
+                        })
+                    })
+            });
+            let mut selected: BTreeSet<_> = nodes.keys().copied().collect();
             let mut ancestors = BTreeSet::new();
             for key in &selected {
                 let mut key = *key;
@@ -7565,7 +8131,60 @@ pub mod maps {
                     ancestors.insert(key);
                 }
             }
-            let compact = previous.is_some_and(|p| nodes.len() * 4 < p.locations.len());
+            // Drop coarse tiles completely occluded by finer tiles BEFORE allocating atlas
+            // slots so they never waste page space or trigger slot repacking/flicker.
+            let mut entry_meta: BTreeMap<LodKey, (bool, Vec<[i64; 4]>)> = BTreeMap::new();
+            let mut occluded = Vec::new();
+            for &key in &selected {
+                let detail = record_key(view.dimension, view.layer, key.x, key.z);
+                let is_detail = key.level == 0
+                    && derived.contains(&key)
+                    && (self
+                        .tiles
+                        .contains_key(&(view.dimension, view.layer, key.x, key.z))
+                        || self.backing.as_ref().is_some_and(|b| {
+                            let b = b.borrow();
+                            b.store.version(detail).is_some() && !b.unreadable.contains(&detail)
+                        }));
+                let fragments = if is_detail {
+                    Vec::new()
+                } else {
+                    let mut fragments = Vec::new();
+                    let mut stack = vec![key];
+                    while let Some(part) = stack.pop() {
+                        if part != key && selected.contains(&part) {
+                            continue;
+                        }
+                        let bounds = part.bounds();
+                        if ancestors.contains(&part) && part.level > 0 {
+                            for z in 0..2 {
+                                for x in 0..2 {
+                                    stack.push(LodKey {
+                                        x: part.x * 2 + x,
+                                        z: part.z * 2 + z,
+                                        level: part.level - 1,
+                                    });
+                                }
+                            }
+                        } else {
+                            fragments.push(bounds);
+                        }
+                    }
+                    fragments
+                };
+                if !is_detail && fragments.is_empty() {
+                    occluded.push(key);
+                } else {
+                    entry_meta.insert(key, (is_detail, fragments));
+                }
+            }
+            for key in occluded {
+                nodes.remove(&key);
+                selected.remove(&key);
+                derived.remove(&key);
+            }
+            let compact =
+                previous.is_some_and(|p| nodes.len() * 4 < p.locations.len() || p.pages.len() > 12);
             let mut locations: BTreeMap<_, _> = previous
                 .filter(|_| !compact)
                 .map(|p| {
@@ -7587,6 +8206,14 @@ pub mod maps {
                 }
                 locations.insert(VisualKey::Lod(*key), next);
                 used.insert(next);
+            }
+            if used.last().is_some_and(|&s| s >= 12 * 256) {
+                locations.clear();
+                used.clear();
+                for (slot, key) in selected.iter().enumerate() {
+                    locations.insert(VisualKey::Lod(*key), slot);
+                    used.insert(slot);
+                }
             }
             let height = used.last().map_or(16, |s| (s + 1).div_ceil(64) * 16);
             let mut pixels = vec![0; 1024 * height * 4];
@@ -7699,36 +8326,7 @@ pub mod maps {
                     }
                 }
                 sources.insert(VisualKey::Lod(key), signature);
-                let mut fragments = Vec::new();
-                let mut stack = vec![key];
-                while let Some(part) = stack.pop() {
-                    if part != key && selected.contains(&part) {
-                        continue;
-                    }
-                    let bounds = part.bounds();
-                    if ancestors.contains(&part) && part.level > 0 {
-                        for z in 0..2 {
-                            for x in 0..2 {
-                                stack.push(LodKey {
-                                    x: part.x * 2 + x,
-                                    z: part.z * 2 + z,
-                                    level: part.level - 1,
-                                });
-                            }
-                        }
-                    } else {
-                        fragments.push(bounds);
-                    }
-                }
-                let detail = record_key(view.dimension, view.layer, key.x, key.z);
-                let is_detail = key.level == 0
-                    && (self
-                        .tiles
-                        .contains_key(&(view.dimension, view.layer, key.x, key.z))
-                        || self.backing.as_ref().is_some_and(|b| {
-                            let b = b.borrow();
-                            b.store.version(detail).is_some() && !b.unreadable.contains(&detail)
-                        }));
+                let (is_detail, fragments) = entry_meta.remove(&key).unwrap_or((false, Vec::new()));
                 if is_detail {
                     chunks.push([key.x, key.z]);
                     slots.push(slot);
@@ -7770,6 +8368,7 @@ pub mod maps {
                 slots,
                 sources,
                 locations,
+                derived,
                 scope: (view.session, view.dimension, view.layer),
                 prepared_tiles,
                 pages,
@@ -7897,6 +8496,8 @@ pub mod maps {
                     && view.layer == Layer::Surface
                     && intersects(region, k.bounds())
             });
+            self.rebuild_tile_accounting();
+            let hot_limit = Self::budget_split(self.limit).0;
             let mut used = self.bytes();
             for key in keys.into_iter().take(candidates) {
                 let fine = record_layer(key).is_some_and(|l| l == view.layer)
@@ -7926,20 +8527,20 @@ pub mod maps {
                     continue;
                 };
                 let size = tile_bytes(&tile);
-                if used.saturating_add(size) > self.limit / 2 {
+                if used.saturating_add(size) > hot_limit {
                     self.paged = true;
                     continue;
                 }
                 used += size;
                 self.clock += 1;
                 if fine {
-                    self.tiles.insert(
+                    self.put_tile(
                         (view.dimension, view.layer, key[3], key[4]),
-                        (self.clock, tile),
+                        self.clock,
+                        tile,
                     );
                 } else {
-                    self.lod_tiles
-                        .insert((view.dimension, lod), (self.clock, tile));
+                    self.put_lod_tile((view.dimension, lod), self.clock, tile);
                 }
             }
             Ok(())
@@ -7951,22 +8552,35 @@ pub mod maps {
             layer: Layer,
             chunk: [i32; 2],
             mut tile: Tile,
-        ) {
+        ) -> bool {
             let key = (dimension, layer, chunk[0], chunk[1]);
-            if let Some(previous) = self.tile_at(key)
-                && !previous.biomes.is_empty()
-            {
-                tile.biomes.resize(256, None);
-                for (i, biome) in tile.biomes.iter_mut().enumerate() {
-                    if biome.is_none() {
-                        *biome = previous.biomes.get(i).cloned().flatten();
+            if let Some(previous) = self.tile_at(key) {
+                if !previous.biomes.is_empty() {
+                    tile.biomes.resize(256, None);
+                    for (i, biome) in tile.biomes.iter_mut().enumerate() {
+                        if biome.is_none() {
+                            *biome = previous.biomes.get(i).cloned().flatten();
+                        }
                     }
+                }
+                if *previous == tile {
+                    return false;
                 }
             }
             self.clock += 1;
-            self.tiles.insert(key, (self.clock, Arc::new(tile)));
+            self.put_tile(key, self.clock, Arc::new(tile));
+            true
         }
         pub fn insert_lod(&mut self, dimension: Dimension, key: LodKey, tile: Tile) -> bool {
+            self.merge_lod(dimension, key, tile, false)
+        }
+        fn merge_lod(
+            &mut self,
+            dimension: Dimension,
+            key: LodKey,
+            tile: Tile,
+            refresh_colors: bool,
+        ) -> bool {
             if key.level > 22
                 || tile.pixels.len() != 1024
                 || !tile.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0)
@@ -7985,53 +8599,65 @@ pub mod maps {
             if !self.lod_tiles.contains_key(&(dimension, key))
                 && let Some(old) = self.coarse_at(dimension, key)
             {
-                self.lod_tiles.insert((dimension, key), (self.clock, old));
+                self.put_lod_tile((dimension, key), self.clock, old);
             }
-            if let Some((stamp, old)) = self.lod_tiles.get_mut(&(dimension, key)) {
-                let old = Arc::make_mut(old);
+            if let Some((old_stamp, old_arc)) = self.lod_tiles.get(&(dimension, key)) {
+                let old_stamp = *old_stamp;
+                let old_bytes = tile_bytes(old_arc);
+                let mut merged = (**old_arc).clone();
                 // Old-palette coverage stays in its original record. Persist
                 // only newly observed colours, so a later partial snapshot can
                 // still replace legacy cells instead of treating them as final.
                 if recolor {
-                    old.pixels.fill(0);
+                    merged.pixels.fill(0);
                 }
                 let mut changed = recolor;
                 for i in 0..256 {
-                    if (recolor || old.pixels[i * 4 + 3] == 0) && tile.pixels[i * 4 + 3] != 0 {
-                        old.pixels[i * 4..i * 4 + 4]
-                            .copy_from_slice(&tile.pixels[i * 4..i * 4 + 4]);
-                        old.heights[i] = tile.heights[i];
+                    let pixel = i * 4..i * 4 + 4;
+                    let before = &merged.pixels[pixel.clone()];
+                    let after = &tile.pixels[pixel.clone()];
+                    if after[3] != 0 && (before[3] == 0 || refresh_colors && before != after) {
+                        merged.pixels[pixel].copy_from_slice(after);
+                        merged.heights[i] = tile.heights[i];
                         if !tile.biomes.is_empty() {
-                            if old.biomes.len() != 256 {
-                                old.biomes.resize(256, None);
+                            if merged.biomes.len() != 256 {
+                                merged.biomes.resize(256, None);
                             }
-                            old.biomes[i] = tile.biomes.get(i).cloned().flatten();
+                            merged.biomes[i] = tile.biomes.get(i).cloned().flatten();
                         }
                         changed = true;
                     }
                 }
                 if !tile.biomes.is_empty() {
-                    if old.biomes.len() != 256 {
-                        old.biomes.resize(256, None);
+                    if merged.biomes.len() != 256 {
+                        merged.biomes.resize(256, None);
                     }
                     for i in 0..256 {
-                        if old.biomes[i].is_none()
+                        if merged.biomes[i].is_none()
                             && let Some(name) = tile.biomes.get(i).cloned().flatten()
                         {
-                            old.biomes[i] = Some(name);
+                            merged.biomes[i] = Some(name);
                             changed = true;
                         }
                     }
                 }
                 if changed {
                     self.clock += 1;
-                    *stamp = self.clock;
+                    let new_stamp = self.clock;
+                    let new_bytes = tile_bytes(&merged);
+                    self.lod_order.remove(&(old_stamp, dimension, key));
+                    self.lod_order.insert((new_stamp, dimension, key));
+                    self.tiles_bytes = self
+                        .tiles_bytes
+                        .saturating_sub(old_bytes)
+                        .saturating_add(new_bytes);
+                    self.lod_tiles
+                        .insert((dimension, key), (new_stamp, Arc::new(merged)));
                 }
                 return changed;
             }
             self.clock += 1;
-            self.lod_tiles
-                .insert((dimension, key), (self.clock, Arc::new(tile)));
+            self.put_lod_tile((dimension, key), self.clock, Arc::new(tile));
             true
         }
         pub fn coverage(&self) -> Coverage {
@@ -8125,18 +8751,26 @@ pub mod maps {
             } else {
                 (self.limit / 4096).clamp(4096, 32_768)
             };
+            let min_cx = region[0]
+                .div_euclid(16)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let max_cx = region[0]
+                .saturating_add(region[2].saturating_sub(1).max(0))
+                .div_euclid(16)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
             let mut fine: BTreeSet<_> = self
                 .tiles
-                .keys()
-                .filter(|key| {
-                    key.0 == view.dimension
-                        && key.1 == view.layer
-                        && intersects(
-                            region,
-                            [i64::from(key.2) * 16, i64::from(key.3) * 16, 16, 16],
-                        )
+                .range(
+                    (view.dimension, view.layer, min_cx, i32::MIN)
+                        ..=(view.dimension, view.layer, max_cx, i32::MAX),
+                )
+                .filter(|(key, _)| {
+                    intersects(
+                        region,
+                        [i64::from(key.2) * 16, i64::from(key.3) * 16, 16, 16],
+                    )
                 })
-                .map(|key| [key.2, key.3])
+                .map(|(key, _)| [key.2, key.3])
                 .collect();
             let mut coarse: BTreeSet<_> = if view.layer == Layer::Surface {
                 self.lod_tiles
@@ -8216,13 +8850,7 @@ pub mod maps {
                     } else {
                         west.as_ref().map_or(height, |t| t.heights[z * 16 + 15])
                     };
-                    let relief = f32::from(n.saturating_sub(height).clamp(-64, 64) as i8) * -0.085
-                        + f32::from(w.saturating_sub(height).clamp(-64, 64) as i8) * -0.05;
-                    let shade = if tile.walls[i] {
-                        0.55
-                    } else {
-                        (1.09 + relief).clamp(0.65, 1.38)
-                    };
+                    let shade = terrain_shade(height, n, w, tile.walls[i]);
                     for channel in 0..3 {
                         pixels[i * 4 + channel] =
                             (f32::from(pixels[i * 4 + channel]) * shade).round() as u8;
@@ -8451,6 +9079,7 @@ pub mod maps {
                 sources,
                 locations,
                 scope: (view.session, view.dimension, view.layer),
+                derived: BTreeSet::new(),
                 prepared_tiles,
                 pages,
                 draw_order,
@@ -8584,18 +9213,8 @@ pub mod maps {
                         let index = (bz.rem_euclid(16) * 16 + west_x.rem_euclid(16)) as usize;
                         tile.heights[index]
                     });
-                    // Light from the north-west: a rise towards it is darker,
-                    // a slope away from it is brighter. The base keeps the map
-                    // readable instead of the old flat 0.8 step.
-                    let relief = f32::from(north_height.saturating_sub(height).clamp(-64, 64) as i8)
-                        * -0.085
-                        + f32::from(west_height.saturating_sub(height).clamp(-64, 64) as i8)
-                            * -0.05;
-                    let shade = if current.walls[local] {
-                        0.55
-                    } else {
-                        (1.09 + relief).clamp(0.65, 1.38)
-                    };
+                    let shade =
+                        terrain_shade(height, north_height, west_height, current.walls[local]);
                     for channel in 0..3 {
                         pixels[i + channel] = (f32::from(color[channel]) * shade).round() as u8;
                     }
@@ -8613,6 +9232,32 @@ pub mod maps {
             }
         }
     }
+    // Keep flat and lit slopes at the material's colour (never brighter than 1.0).
+    // Give 1-block steps crisp, readable contours while rolling steep cliffs off
+    // smoothly toward 0.70 so mountains keep depth without crushing to black.
+    fn terrain_shade(height: i32, north: i32, west: i32, wall: bool) -> f32 {
+        if wall {
+            return 0.62;
+        }
+        let north = north.saturating_sub(height).clamp(-64, 64) as f32;
+        let west = west.saturating_sub(height).clamp(-64, 64) as f32;
+        let slope = north * 0.09 + west * 0.055;
+        if slope <= 0.0 {
+            return 1.0;
+        }
+        (1.0 - 0.30 * (slope / (slope + 0.24))).clamp(0.70, 1.0)
+    }
+
+    const MAX_LOD_IN_FLIGHT: usize = 32;
+
+    struct LodPermit(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Drop for LodPermit {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     enum Job {
         Delete {
             selection: container::DeleteSelection,
@@ -8628,6 +9273,8 @@ pub mod maps {
             session: u64,
             dimension: Dimension,
             key: LodKey,
+            refresh_colors: bool,
+            permit: LodPermit,
             sample: Box<dyn FnOnce() -> Tile + Send>,
         },
         Chunk {
@@ -8635,6 +9282,7 @@ pub mod maps {
             dimension: Dimension,
             layer: Layer,
             chunk: [i32; 2],
+            only_if_missing: bool,
             sample: Box<dyn FnOnce() -> Tile + Send>,
         },
         Wake,
@@ -8649,15 +9297,36 @@ pub mod maps {
         world: String,
         dimension: Dimension,
         limit: usize,
+        persist: bool,
     }
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct MapStats {
+        pub ram_bytes: usize,
+        pub overview_bytes: usize,
+        pub read_cache_bytes: usize,
+        pub pending_bytes: usize,
+        pub ram_limit_bytes: usize,
+        pub detailed_tiles: usize,
+        pub lod_tiles: usize,
+        pub overview_tiles: usize,
+        pub dirty_overviews: usize,
+        pub last_step_us: u32,
+        pub last_atlas_us: u32,
+        pub atlas_rebuilds: u64,
+        pub persistent_backing: bool,
+    }
+
+    type SavedSourceSlot = Arc<Mutex<Option<(u64, SavedTileSource)>>>;
     type PositionSlot = Arc<Mutex<BTreeMap<u64, LastPosition>>>;
     pub struct Service {
         position: PositionSlot,
+        saved_source: SavedSourceSlot,
         binding: Arc<Mutex<Option<Binding>>>,
         upgrade: Arc<Mutex<Option<String>>>,
         status: Arc<Mutex<Option<String>>>,
         paused: Arc<std::sync::atomic::AtomicBool>,
         tx: Mutex<Option<mpsc::SyncSender<Job>>>,
+        lod_in_flight: Arc<std::sync::atomic::AtomicUsize>,
         worker: Mutex<Option<JoinHandle<()>>>,
         latest: Arc<Mutex<Option<View>>>,
         sampler: Mutex<Option<JoinHandle<()>>>,
@@ -8669,6 +9338,7 @@ pub mod maps {
         resident: Arc<Mutex<BTreeSet<Key>>>,
         coverage: Arc<Mutex<Arc<Coverage>>>,
         portals: Arc<Mutex<PortalMap>>,
+        stats: Arc<Mutex<MapStats>>,
     }
     impl Default for Service {
         fn default() -> Self {
@@ -8684,8 +9354,8 @@ pub mod maps {
             let latest_position = position.clone();
             let upgrade = Arc::new(Mutex::new(None));
             let upgrade_notice = upgrade.clone();
-            let (tx, sampling) = mpsc::sync_channel::<Job>(8);
-            let (prepared, rx) = mpsc::sync_channel(8);
+            let (tx, sampling) = mpsc::sync_channel::<Job>(512);
+            let (prepared, rx) = mpsc::sync_channel(512);
             let wake = prepared.clone();
             let latest = Arc::new(Mutex::new(None::<View>));
             let lookahead = Arc::new(Mutex::new(None::<View>));
@@ -8697,6 +9367,8 @@ pub mod maps {
             let resident = Arc::new(Mutex::new(BTreeSet::new()));
             let portals = Arc::new(Mutex::new(BTreeMap::new()));
             let coverage = Arc::new(Mutex::new(Arc::new(Coverage::default())));
+            let stats = Arc::new(Mutex::new(MapStats::default()));
+            let worker_stats = stats.clone();
             let binding = Arc::new(Mutex::new(None::<Binding>));
             let status = Arc::new(Mutex::new(None::<String>));
             let (input, result, active) = (latest.clone(), output.clone(), session.clone());
@@ -8705,6 +9377,8 @@ pub mod maps {
             let (desired, errors) = (binding.clone(), status.clone());
             let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let paused_state = paused.clone();
+            let saved_source: SavedSourceSlot = Arc::new(Mutex::new(None));
+            let worker_saved_source = saved_source.clone();
             let sampling_session = session.clone();
             let sampling_paused = paused.clone();
             let sampling_status = status.clone();
@@ -8722,6 +9396,7 @@ pub mod maps {
                                     dimension,
                                     layer,
                                     chunk,
+                                    only_if_missing,
                                     sample,
                                 } if session == sampling_session.load(Ordering::Acquire)
                                     && !sampling_paused.load(Ordering::Acquire) =>
@@ -8732,6 +9407,7 @@ pub mod maps {
                                         dimension,
                                         layer,
                                         chunk,
+                                        only_if_missing,
                                         sample: Box::new(move || tile),
                                     })
                                 }
@@ -8739,6 +9415,8 @@ pub mod maps {
                                     session,
                                     dimension,
                                     key,
+                                    refresh_colors,
+                                    permit,
                                     sample,
                                 } if session == sampling_session.load(Ordering::Acquire)
                                     && !sampling_paused.load(Ordering::Acquire) =>
@@ -8748,6 +9426,8 @@ pub mod maps {
                                         session,
                                         dimension,
                                         key,
+                                        refresh_colors,
+                                        permit,
                                         sample: Box::new(move || tile),
                                     })
                                 }
@@ -8785,6 +9465,12 @@ pub mod maps {
                     let mut serial = 0;
                     let mut atlas = None::<AtlasCache>;
                     let mut last_commit = Instant::now();
+                    let mut last_coverage = Instant::now() - Duration::from_secs(1);
+                    let mut last_stats = Instant::now() - Duration::from_secs(1);
+                    let mut last_step_us: u32 = 0;
+                    let mut last_atlas_us: u32 = 0;
+                    let mut atlas_rebuilds: u64 = 0;
+                    let mut coverage_dirty = false;
                     let mut paused = false;
                     let mut lease_retry = None::<Instant>;
                     let mut blocked_format=None;
@@ -8823,8 +9509,8 @@ pub mod maps {
                         let next = active.load(Ordering::Acquire);
                         let mut changed = false;
                         if current != next
-                            || configured.as_ref().map(|b| (&b.world, b.session))
-                                != wanted.as_ref().map(|b| (&b.world, b.session))
+                            || configured.as_ref().map(|b| (&b.world, b.session, b.persist))
+                                != wanted.as_ref().map(|b| (&b.world, b.session, b.persist))
                         {
                             if !paused && let Err(e) = cache.flush() {
                                 paused = true;
@@ -8834,15 +9520,16 @@ pub mod maps {
                             // Drop the old lease even after a failed write. Keep
                             // its error visible through disconnect.
                             cache = Cache::default();
+                            residency.lock().unwrap_or_else(|e| e.into_inner()).clear();
                             blocked_format = None;
                             lease_retry = None;
                             if let Some(binding) = &wanted {
                                 paused = cpu_failed.load(Ordering::Acquire);
                                 cache.limit = binding.limit;
-                                if !paused && directory.is_some() && !binding.world.is_empty() {
+                                if !paused && binding.persist && directory.is_some() && !binding.world.is_empty() {
                                     lease_retry = Some(Instant::now());
                                 } else if !paused {
-                                    *errors.lock().unwrap_or_else(|e|e.into_inner()) = if binding.world.is_empty() && directory.is_some() {
+                                    *errors.lock().unwrap_or_else(|e|e.into_inner()) = if binding.persist && binding.world.is_empty() && directory.is_some() {
                                         Some("Unknown world identity; temporary RAM map only".into())
                                     } else {
                                         None
@@ -8860,8 +9547,12 @@ pub mod maps {
                         if let (Some(at), Some(directory), Some(binding)) = (lease_retry, &directory, &wanted)
                             && binding.session == next && Instant::now() >= at && !paused
                         {
+                            let _timing = super::profiling::measure("cache-open");
                             match Cache::open(directory, &binding.world, binding.limit) {
                                 Ok(mut opened) => {
+                                    let source = worker_saved_source.lock().unwrap_or_else(|e| e.into_inner())
+                                        .as_ref().filter(|(session, _)| *session == current).map(|(_, source)| source.clone());
+                                    opened.attach_saved(source);
                                     lease_retry = None;
                                     if let Err(error) = opened.merge_transient(&cache) {
                                         paused = true;
@@ -8920,7 +9611,7 @@ pub mod maps {
                                 cache.limit = new.limit;
                                 if let Some(backing) = &cache.backing {
                                     let mut b = backing.borrow_mut();
-                                    b.limit = new.limit / 4;
+                                    b.limit = Cache::budget_split(new.limit).1;
                                     b.reads.clear();
                 b.read_order.clear();
                                     b.read_bytes = 0;
@@ -8934,7 +9625,7 @@ pub mod maps {
                             }
                         }
                         let mut jobs: Vec<_> = first.into_iter().collect();
-                        jobs.extend(rx.try_iter().take(7));
+                        jobs.extend(rx.try_iter().take(511));
                         for job in jobs {
                             let job = match job {
                                 Job::Delete { selection, active_world, reply } => {
@@ -8986,16 +9677,32 @@ pub mod maps {
                                     dimension,
                                     layer,
                                     chunk,
+                                    only_if_missing,
                                     sample,
                                 } if session == current
-                                    && session == active.load(Ordering::Acquire)
-                                    && configured.as_ref().is_none_or(|b| b.dimension == dimension) =>
+                                    && session == active.load(Ordering::Acquire) =>
                                 {
+                                    if only_if_missing
+                                        && cache.has_detailed(dimension, layer, chunk)
+                                    {
+                                        residency
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .insert((dimension, layer, chunk[0], chunk[1]));
+                                        continue;
+                                    }
                                     let tile = sample();
                                     if session != active.load(Ordering::Acquire) {
                                         continue;
                                     }
-                                    cache.insert(dimension, layer, chunk, tile);
+                                    let inserted = cache.insert(dimension, layer, chunk, tile);
+                                    residency
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert((dimension, layer, chunk[0], chunk[1]));
+                                    if !inserted {
+                                        continue;
+                                    }
                                     changed = true;
                                     let tile = cache.tiles[&(dimension, layer, chunk[0], chunk[1])]
                                         .1
@@ -9006,16 +9713,17 @@ pub mod maps {
                                     session,
                                     dimension,
                                     key,
+                                    refresh_colors,
+                                    permit: _permit,
                                     sample,
                                 } if session == current
-                                    && session == active.load(Ordering::Acquire)
-                                    && configured.as_ref().is_none_or(|b| b.dimension == dimension) =>
+                                    && session == active.load(Ordering::Acquire) =>
                                 {
                                     let tile = sample();
                                     if session != active.load(Ordering::Acquire) {
                                         continue;
                                     }
-                                    if cache.insert_lod(dimension, key, tile) {
+                                    if cache.merge_lod(dimension, key, tile, refresh_colors) {
                                         changed = true;
                                         let tile = cache.lod_tiles[&(dimension, key)].1.clone();
                                         cache.save(lod_record(dimension, key), tile)
@@ -9030,6 +9738,33 @@ pub mod maps {
                                 *errors.lock().unwrap_or_else(|e| e.into_inner()) =
                                     Some(format!("Cache write failed; sampling paused: {e}"));
                             }
+                            let known_visible = cache.take_known_visible();
+                        if !known_visible.is_empty() {
+                            residency
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .extend(known_visible);
+                        }
+                        let evicted = cache.take_evicted_tiles();
+                            if !evicted.is_empty() {
+                                let mut res = residency.lock().unwrap_or_else(|e| e.into_inner());
+                                for key in evicted {
+                                    let persisted = cache.backing.as_ref().is_some_and(|b| {
+                                        b.borrow()
+                                            .store
+                                            .version(record_key(key.0, key.1, key.2, key.3))
+                                            .is_some()
+                                    });
+                                    if !persisted {
+                                        res.remove(&key);
+                                    }
+                                }
+                            }
+                        }
+                        if !paused && let Err(error) = cache.sweep_saved() {
+                            paused = true;
+                            *errors.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(format!("Cache write failed; sampling paused: {error}"));
                         }
                         if !paused && last_commit.elapsed() >= Duration::from_secs(5) {
                             if let Err(e) = cache.flush() {
@@ -9054,30 +9789,86 @@ pub mod maps {
                             let chunk=[at[0].div_euclid(16),at[1].div_euclid(16)];
                             let tag=(session,d,layer,chunk);
                             if last_probe!=Some(tag) {
-                                cache.tile_at((d,layer,chunk[0],chunk[1]));
-                                if layer==Layer::Surface {
-                                    for level in 0..=22 {
-                                        let size=16_i64<<level;
-                                        let k=LodKey{x:i64::from(at[0]).div_euclid(size) as i32,z:i64::from(at[1]).div_euclid(size) as i32,level};
-                                        if let Some(tile)=cache.coarse_at(d,k) && k.cell(at).is_some_and(|i|tile.pixels[i*4+3]!=0){break;}
+                                if cache.backing.is_some() {
+                                    cache.tile_at((d,layer,chunk[0],chunk[1]));
+                                    if layer==Layer::Surface {
+                                        for level in 0..=22 {
+                                            let size=16_i64<<level;
+                                            let k=LodKey{x:i64::from(at[0]).div_euclid(size) as i32,z:i64::from(at[1]).div_euclid(size) as i32,level};
+                                            if let Some(tile)=cache.coarse_at(d,k) && k.cell(at).is_some_and(|i|tile.pixels[i*4+3]!=0){break;}
+                                        }
                                     }
+                                    let mut summary=cache.coverage();summary.session=current;
+                                    let mut points=BTreeMap::new();
+                                    for ((d,_,_,_),tile) in &summary.detailed_data {for (at,kind) in &tile.portals {points.insert((*d,at[0],at[2],*kind),*at);}}
+                                    *portal_points.lock().unwrap_or_else(|e|e.into_inner())=points;
+                                    residency
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .extend(summary.detailed.iter().copied());
+                                    *coverage_state.lock().unwrap_or_else(|e|e.into_inner())=Arc::new(summary);
                                 }
-                                let mut summary=cache.coverage();summary.session=current;
-                                let mut points=BTreeMap::new();
-                                for ((d,_,_,_),tile) in &summary.detailed_data {for (at,kind) in &tile.portals {points.insert((*d,at[0],at[2],*kind),*at);}}
-                                *portal_points.lock().unwrap_or_else(|e|e.into_inner())=points;
-                                *residency.lock().unwrap_or_else(|e|e.into_inner())=summary.detailed.clone();
-                                *coverage_state.lock().unwrap_or_else(|e|e.into_inner())=Arc::new(summary);
                                 last_probe=Some(tag);
                             }
                         }
                         let target=prediction.lock().unwrap_or_else(|e|e.into_inner()).clone().filter(|v|v.session==view.session&&v.dimension==view.dimension&&v.layer==view.layer&&v.large==view.large).unwrap_or_else(||view.clone());
                         let before=cache.clock;
+                        let step_started = Instant::now();
                         if !paused && let Err(e)=cache.presentation_step(&view,&target,shading.as_ref()) {
                             paused=true;
                             *errors.lock().unwrap_or_else(|e|e.into_inner())=Some(format!("Cache write failed; sampling paused: {e}"));
                         }
+                        if cache.clock != before || cache.visual_work() {
+                            last_step_us = step_started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+                        }
+                        let known_visible = cache.take_known_visible();
+                        if !known_visible.is_empty() {
+                            residency
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .extend(known_visible);
+                        }
+                        let evicted = cache.take_evicted_tiles();
+                        if !evicted.is_empty() {
+                            let mut res = residency.lock().unwrap_or_else(|e| e.into_inner());
+                            for key in evicted {
+                                let persisted = cache.backing.as_ref().is_some_and(|b| {
+                                    b.borrow()
+                                        .store
+                                        .version(record_key(key.0, key.1, key.2, key.3))
+                                        .is_some()
+                                });
+                                if !persisted {
+                                    res.remove(&key);
+                                }
+                            }
+                        }
                         changed|=before!=cache.clock;
+                        coverage_dirty |= changed;
+                        if changed || last_stats.elapsed() >= Duration::from_millis(250) {
+                            *worker_stats.lock().unwrap_or_else(|e| e.into_inner()) = MapStats {
+                                ram_bytes: cache.bytes(),
+                                overview_bytes: cache.overviews.tiles.len() * 1680,
+                                read_cache_bytes: cache
+                                    .backing
+                                    .as_ref()
+                                    .map_or(0, |b| b.borrow().read_bytes),
+                                pending_bytes: cache
+                                    .backing
+                                    .as_ref()
+                                    .map_or(0, |b| b.borrow().store.pending_bytes()),
+                                ram_limit_bytes: cache.limit,
+                                detailed_tiles: cache.tiles.len(),
+                                lod_tiles: cache.lod_tiles.len(),
+                                overview_tiles: cache.overviews.tiles.len(),
+                                dirty_overviews: cache.overviews.dirty.len(),
+                                last_step_us,
+                                last_atlas_us,
+                                atlas_rebuilds,
+                                persistent_backing: cache.backing.is_some(),
+                            };
+                            last_stats = Instant::now();
+                        }
                         let same = result
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -9105,7 +9896,20 @@ pub mod maps {
                         }
                         serial += 1;
                         let frame = {
+                            let prev_ptr = atlas.as_ref().map(|a| Arc::as_ptr(&a.terrain) as usize);
+                            let atlas_started = Instant::now();
                             let terrain = cache.prepared_atlas(&view, &target, &mut atlas);
+                            if prev_ptr != Some(Arc::as_ptr(&terrain) as usize) {
+                                last_atlas_us = atlas_started
+                                    .elapsed()
+                                    .as_micros()
+                                    .min(u128::from(u32::MAX))
+                                    as u32;
+                                atlas_rebuilds = atlas_rebuilds.saturating_add(1);
+                                let mut s = worker_stats.lock().unwrap_or_else(|e| e.into_inner());
+                                s.last_atlas_us = last_atlas_us;
+                                s.atlas_rebuilds = atlas_rebuilds;
+                            }
                             Arc::new(Frame {
                                 raster_source: None,
                                 serial,
@@ -9122,18 +9926,27 @@ pub mod maps {
                                 Some(format!("Damaged cache record skipped: {error}"));
                         }
                         if current == active.load(Ordering::Acquire) {
-                            let mut summary = cache.coverage();
-                            summary.session = current;
-                            let mut points = BTreeMap::new();
-                            for ((d, _, _, _), tile) in &summary.detailed_data {
-                                for (at, kind) in &tile.portals {
-                                    points.insert((*d, at[0], at[2], *kind), *at);
+                            if coverage_dirty
+                                && (!cache.visual_work()
+                                    || last_coverage.elapsed() >= Duration::from_millis(150))
+                            {
+                                let mut summary = cache.coverage();
+                                summary.session = current;
+                                let mut points = BTreeMap::new();
+                                for ((d, _, _, _), tile) in &summary.detailed_data {
+                                    for (at, kind) in &tile.portals {
+                                        points.insert((*d, at[0], at[2], *kind), *at);
+                                    }
                                 }
+                                *portal_points.lock().unwrap_or_else(|e| e.into_inner()) = points;
+                                *residency.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    summary.detailed.clone();
+                                *coverage_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Arc::new(summary);
+                                last_coverage = Instant::now();
+                                coverage_dirty = false;
                             }
-                            *portal_points.lock().unwrap_or_else(|e| e.into_inner()) = points;
-                            *residency.lock().unwrap_or_else(|e| e.into_inner()) = summary.detailed.clone();
-                            *coverage_state.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(summary);
-                            cache.overviews.displayed|=frame.known>0;
+                            cache.overviews.displayed |= frame.known > 0;
                             *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
                         }
                     }
@@ -9145,7 +9958,9 @@ pub mod maps {
             }
             Self {
                 position,
+                saved_source,
                 tx: Mutex::new(Some(tx)),
+                lod_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 worker: Mutex::new(worker),
                 sampler: Mutex::new(sampler),
                 lookahead,
@@ -9157,6 +9972,7 @@ pub mod maps {
                 resident,
                 coverage,
                 portals,
+                stats,
                 binding,
                 upgrade,
                 status,
@@ -9170,12 +9986,29 @@ pub mod maps {
                 .insert(session, position);
         }
 
+        pub fn set_saved_source(&self, session: u64, source: Option<SavedTileSource>) {
+            *self.saved_source.lock().unwrap_or_else(|e| e.into_inner()) =
+                source.map(|source| (session, source));
+        }
+
         pub fn configure(&self, session: u64, world: &str, dimension: Dimension, limit_mib: u16) {
+            self.configure_with_persistence(session, world, dimension, limit_mib, true);
+        }
+
+        pub fn configure_with_persistence(
+            &self,
+            session: u64,
+            world: &str,
+            dimension: Dimension,
+            limit_mib: u16,
+            persist: bool,
+        ) {
             let value = Binding {
                 session,
                 world: world.into(),
                 dimension,
                 limit: usize::from(limit_mib.clamp(16, 512)) * 1024 * 1024,
+                persist,
             };
             let mut binding = self.binding.lock().unwrap_or_else(|e| e.into_inner());
             if binding.as_ref() == Some(&value) {
@@ -9193,6 +10026,9 @@ pub mod maps {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
                 .map(|message| super::localize_message(&message))
+        }
+        pub fn stats(&self) -> MapStats {
+            *self.stats.lock().unwrap_or_else(|e| e.into_inner())
         }
         pub fn needs_upgrade(&self, world: &str) -> bool {
             self.upgrade
@@ -9273,9 +10109,35 @@ pub mod maps {
             key: LodKey,
             sample: impl FnOnce() -> Tile + Send + 'static,
         ) -> bool {
+            self.submit_lod_with_palette(session, dimension, key, false, sample)
+        }
+        pub fn lod_slots(&self) -> usize {
+            if self.paused.load(Ordering::Acquire) {
+                return 0;
+            }
+            MAX_LOD_IN_FLIGHT.saturating_sub(self.lod_in_flight.load(Ordering::Relaxed))
+        }
+        pub fn submit_lod_with_palette(
+            &self,
+            session: u64,
+            dimension: Dimension,
+            key: LodKey,
+            refresh_colors: bool,
+            sample: impl FnOnce() -> Tile + Send + 'static,
+        ) -> bool {
             if self.paused.load(Ordering::Acquire) {
                 return false;
             }
+            if self
+                .lod_in_flight
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                    (count < MAX_LOD_IN_FLIGHT).then_some(count + 1)
+                })
+                .is_err()
+            {
+                return false;
+            }
+            let permit = LodPermit(self.lod_in_flight.clone());
             self.tx
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -9285,6 +10147,8 @@ pub mod maps {
                         session,
                         dimension,
                         key,
+                        refresh_colors,
+                        permit,
                         sample: Box::new(sample),
                     })
                     .is_ok()
@@ -9331,10 +10195,58 @@ pub mod maps {
                         dimension,
                         layer,
                         chunk,
+                        only_if_missing: false,
                         sample: Box::new(sample),
                     })
                     .is_ok()
                 })
+        }
+        pub fn submit_ready(
+            &self,
+            session: u64,
+            dimension: Dimension,
+            layer: Layer,
+            chunk: [i32; 2],
+            tile: Tile,
+        ) -> bool {
+            self.submit_ready_inner(session, dimension, layer, chunk, tile, false)
+        }
+        pub fn submit_ready_if_missing(
+            &self,
+            session: u64,
+            dimension: Dimension,
+            layer: Layer,
+            chunk: [i32; 2],
+            tile: Tile,
+        ) -> bool {
+            self.submit_ready_inner(session, dimension, layer, chunk, tile, true)
+        }
+        fn submit_ready_inner(
+            &self,
+            session: u64,
+            dimension: Dimension,
+            layer: Layer,
+            chunk: [i32; 2],
+            tile: Tile,
+            only_if_missing: bool,
+        ) -> bool {
+            if self.paused.load(Ordering::Acquire)
+                || session != self.session.load(Ordering::Acquire)
+            {
+                return false;
+            }
+            let sender = self.wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            sender.is_some_and(|tx| {
+                tx.send(Job::Chunk {
+                    session,
+                    dimension,
+                    layer,
+                    chunk,
+                    only_if_missing,
+                    sample: Box::new(move || tile),
+                })
+                .is_ok()
+            })
         }
         pub fn request(&self, view: View) {
             self.request_ahead(view.clone(), view);

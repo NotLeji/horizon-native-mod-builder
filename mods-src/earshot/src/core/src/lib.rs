@@ -17,6 +17,7 @@
 //! - [`engine`]: the running voice client (UDP, threads) the game talks to
 //! - [`audio`]: microphone and speakers through cpal (feature `audio`)
 //! - [`dsp`]: microphone clean-up (high-pass, adaptive noise gate)
+//! - [`logfile`]: Earshot's own log, for reports
 //! - [`menu`]: the voice menu's screens; [`ui`]: the drawing primitive and icons
 
 pub mod activation;
@@ -29,11 +30,13 @@ pub mod crypto;
 pub mod dsp;
 pub mod engine;
 pub mod jitter;
+pub mod logfile;
 pub mod menu;
 pub mod mixer;
 pub mod plasmo;
 pub mod plugin;
 pub mod resample;
+pub mod rsa;
 pub mod session;
 pub mod spatial;
 pub mod udp;

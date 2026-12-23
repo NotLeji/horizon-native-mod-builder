@@ -6,6 +6,52 @@ macro_rules! define_tests {
     () => {
         mod tests {
             #[test]
+            fn local_save_references_replace_only_reproducible_data_and_reopen() {
+                let dir = CacheDir::new("saved-chunk-references");
+                let world = "save:saved-world";
+                let d = Dimension::Overworld;
+                let key = |x| record_key(d, Layer::Surface, x, 0);
+                let lod_key = lod_record(d, LodKey { x: 1, z: 0, level: 2 });
+                let original = saved_tile();
+                let mut edited = original.clone();
+                edited.pixels[0] ^= 1;
+                let source = SavedTileSource::new(
+                    move |dimension, layer, [x, z]| {
+                        (dimension == d && layer == Layer::Surface && z == 0 && x < 2)
+                            .then(saved_tile)
+                    },
+                    || true,
+                );
+                {
+                    let mut store = Store::open(&dir.0, world).unwrap();
+                    for record in [key(0), key(2), lod_key] {
+                        store.put(record, tile_encode(&original).unwrap()).unwrap();
+                    }
+                    store.put(key(1), tile_encode(&edited).unwrap()).unwrap();
+                    store.commit().unwrap();
+                }
+                let mut cache = Cache::open(&dir.0, world, 16 * 1024 * 1024).unwrap();
+                cache.attach_saved(Some(source.clone()));
+                cache.sweep_saved().unwrap();
+                cache.flush().unwrap();
+                drop(cache);
+                let path = container::world_path(&dir.0, world);
+                {
+                    let mut store = Store::open(&dir.0, world).unwrap();
+                    assert!(store.saved_reference(key(0)));
+                    assert!(store.read(key(0)).unwrap().is_none());
+                    for record in [key(1), key(2), lod_key] {
+                        assert!(!store.saved_reference(record));
+                        assert!(store.read(record).unwrap().is_some());
+                    }
+                }
+                let file = path.file_name().unwrap().to_str().unwrap();
+                let preview = Preview::open_with_saved(&dir.0, file, world, Some(source)).unwrap();
+                assert!(preview.cache.tile_at((d, Layer::Surface, 0, 0)).unwrap().as_ref() == &original);
+                assert!(preview.cache.tile_at((d, Layer::Surface, 1, 0)).unwrap().as_ref() == &edited);
+            }
+
+            #[test]
             fn partial_palette_upgrade_retains_old_coverage_and_accepts_later_fresh_cells() {
                 let dir=CacheDir::new("lod-partial-upgrade");let world="save:partial-colours";let d=Dimension::Overworld;let key=LodKey{x:0,z:0,level:4};let mut legacy=lod_record(d,key);legacy[2]=0;
                 {let mut s=Store::open(&dir.0,world).unwrap();s.put(legacy,tile_encode(&coarse_tile([20,30,100])).unwrap()).unwrap();s.commit().unwrap();}
@@ -96,7 +142,7 @@ macro_rules! define_tests {
                 assert_eq!(preview.portals(&v).as_slice(), &[([-2, 71, 4], Portal::Nether)]);
                 let column = preview.column(dimension, layer, [-2, 4]).unwrap();
                 assert_eq!(column.biome.as_deref(), Some("minecraft:nether_wastes"));
-                assert!(!column.approximate);
+                assert_eq!(column.lod, None);
                 let mut other_dimension = v.clone();
                 other_dimension.dimension = Dimension::End;
                 assert!(preview.portals(&other_dimension).is_empty());
@@ -130,6 +176,33 @@ macro_rules! define_tests {
                 assert!(!path.exists());
                 assert!(container::world_path(&dir.0, other).exists());
                 service.shutdown();
+            }
+            #[test]
+            fn offline_hover_identifies_lod_and_masks_it_with_detailed_chunks() {
+                let dir = CacheDir::new("offline-lod-hover");
+                let world = "save:offline-lod";
+                let dimension = Dimension::Overworld;
+                let key = LodKey { x: -1, z: 0, level: 5 };
+                {
+                    let mut store = Store::open(&dir.0, world).unwrap();
+                    store.put(lod_record(dimension, key), tile_encode(&coarse_tile([24, 56, 90])).unwrap()).unwrap();
+                    let mut empty = saved_tile();
+                    empty.pixels.fill(0);
+                    store.put(record_key(dimension, Layer::Surface, -1, 0), tile_encode(&empty).unwrap()).unwrap();
+                    store.commit().unwrap();
+                }
+                let path = container::world_path(&dir.0, world);
+                let preview = Preview::open(&dir.0, path.file_name().unwrap().to_str().unwrap(), world).unwrap();
+                let point = [-17, 15];
+                let column = preview.column(dimension, Layer::Surface, point).unwrap();
+                assert_eq!(column.lod, Some(key));
+                assert!(column.height.is_some());
+                assert_eq!(chunk_region(point), ([-2, 0], [-1, 0]));
+                let detail = preview.column(dimension, Layer::Surface, [-1, 0]).unwrap();
+                assert_eq!(detail.lod, None);
+                assert_eq!(detail.height, None);
+                assert!(preview.column(dimension, Layer::Below(40), point).is_none());
+                assert!(preview.column(dimension, Layer::Surface, [1, 0]).is_none());
             }
             #[test]
             fn live_cache_acquires_released_preview_lease_and_preserves_waiting_samples() {
@@ -307,6 +380,46 @@ macro_rules! define_tests {
                 let atlas = cache.visual_atlas(&v, &v, None);
                 assert!(!atlas.pages.is_empty());
                 assert!(atlas.locations.contains_key(&VisualKey::Lod(footprint(first))));
+            }
+
+            #[test]
+            fn raw_lod_cannot_replace_a_displayed_detailed_chunk_after_image_eviction() {
+                let dir = CacheDir::new("visual-lod-priority");
+                let d = Dimension::Overworld;
+                let mut v = view(d);
+                v.center = [-8.; 2];
+                let mut cache = Cache::open(&dir.0, "save:priority", 16 * 1024 * 1024).unwrap();
+                save_chunk(&mut cache, d, v.layer, [-1, -1], saved_tile());
+                finish_overviews(&mut cache, &v);
+                cache.flush().unwrap();
+                let before = cache.visual_atlas(&v, &v, None);
+                let key = LodKey { x: -1, z: -1, level: 0 };
+
+                cache.overviews.tiles.clear();
+                cache.overviews.order.clear();
+                cache.clear_payloads();
+                assert!(cache.insert_lod(d, key, coarse_tile([0, 0, 255])));
+                cache.save(lod_record(d, key), cache.lod_tiles[&(d, key)].1.clone()).unwrap();
+
+                let frame = cache.visual_atlas(&v, &v, Some(&before));
+                assert!(frame.chunks.contains(&[-1, -1]));
+                assert!(!frame.coarse.iter().any(|draw| draw.key == key));
+                assert_eq!(frame.pixels, before.pixels);
+            }
+
+            #[test]
+            fn versioned_lod_seeds_the_existing_surface_overview() {
+                let mut cache = Cache::default();
+                let v = view(Dimension::Overworld);
+                let key = LodKey { x: 0, z: 0, level: 2 };
+                let record = lod_record(v.dimension, key);
+                cache.insert_lod(v.dimension, key, coarse_tile([1, 2, 3]));
+                cache.save(record, cache.lod_tiles[&(v.dimension, key)].1.clone()).unwrap();
+                finish_overviews(&mut cache, &v);
+                assert_eq!(cache.seed_visual_source(record), (
+                    key.level, overview_key(v.dimension, v.layer, key)
+                ));
+                assert!(!cache.visual_work());
             }
             #[test]
             fn visual_records_reopen_sharp_without_loading_canonical_payloads() {
@@ -519,7 +632,7 @@ macro_rules! define_tests {
                 assert_eq!(threaded.pixels, first.pixels);
             }
             fn sample(
-                block: impl FnMut(i32, i32, i32) -> Block,
+                block: impl FnMut(i32, i32, i32) -> MapBlock,
                 top: impl Fn(i32, i32) -> i32,
                 chunk: [i32; 2],
                 minimum: i32,
@@ -556,9 +669,10 @@ macro_rules! define_tests {
                 }
             }
             fn save_chunk(cache: &mut Cache, d: Dimension, l: Layer, at: [i32; 2], tile: Tile) {
-                cache.insert(d, l, at, tile);
-                let tile = cache.tiles[&(d, l, at[0], at[1])].1.clone();
-                cache.save(record_key(d, l, at[0], at[1]), tile).unwrap();
+                if cache.insert(d, l, at, tile) {
+                    let tile = cache.tiles[&(d, l, at[0], at[1])].1.clone();
+                    cache.save(record_key(d, l, at[0], at[1]), tile).unwrap();
+                }
                 cache.trim().unwrap();
             }
             #[test]
@@ -634,16 +748,15 @@ macro_rules! define_tests {
                 // Refresh with unavailable biome information retains persisted names.
                 let mut fresh = saved_tile();
                 fresh.biomes.clear();
-                save_chunk(
-                    &mut cache,
+                assert!(!cache.insert(
                     Dimension::Overworld,
                     Layer::Surface,
                     [-1, 0],
                     fresh,
-                );
+                ));
                 assert_eq!(
-                    cache.tiles[&(Dimension::Overworld, Layer::Surface, -1, 0)]
-                        .1
+                    cache.tile_at((Dimension::Overworld, Layer::Surface, -1, 0))
+                        .unwrap()
                         .biomes[0]
                         .as_deref(),
                     Some("minecraft:forest")
@@ -777,28 +890,20 @@ macro_rules! define_tests {
             }
             #[test]
             fn minimap_camera_rotation_reuses_the_uploaded_terrain() {
-                let service = Service::new();
-                service.reset(1);
+                let mut cache = Cache::default();
                 let mut v = view(Dimension::Overworld);
                 v.large = false;
                 v.round = true;
-                service.request(v.clone());
-                assert!(service.submit(1, Dimension::Overworld, Layer::Surface, [-1, 0], saved_tile));
-                let first = wait_frame(&service, |f| {
-                    f.atlas
-                        .as_ref()
-                        .is_some_and(|a| a.chunks.contains(&[-1, 0]))
-                });
+                save_chunk(&mut cache, v.dimension, v.layer, [-1, 0], saved_tile());
+                finish_overviews(&mut cache, &v);
+                let mut atlas = None;
+                let first = cache.prepared_atlas(&v, &v, &mut atlas);
+                assert!(first.chunks.contains(&[-1, 0]));
                 v.angle = 1.2;
                 v.center[0] += 4.;
-                service.request(v.clone());
-                let rotated = wait_frame(&service, |f| f.view == v);
-                assert!(Arc::ptr_eq(
-                    first.atlas.as_ref().unwrap(),
-                    rotated.atlas.as_ref().unwrap()
-                ));
-                assert!(rotated.pixels.is_empty());
-                service.shutdown();
+                finish_overviews(&mut cache, &v);
+                let rotated = cache.prepared_atlas(&v, &v, &mut atlas);
+                assert!(Arc::ptr_eq(&first, &rotated));
             }
             #[test]
             fn service_dimension_switch_flushes_and_releases_old_payload_then_restart_loads_disk() {
@@ -835,14 +940,9 @@ macro_rules! define_tests {
                 v.session = 2;
                 v.dimension = Dimension::Overworld;
                 reopened.request(v);
-                assert!(
-                    wait_frame(&reopened, |f| f.known > 0)
-                        .atlas
-                        .as_ref()
-                        .unwrap()
-                        .chunks
-                        .contains(&[-1, 0])
-                );
+                drop(wait_frame(&reopened, |f| {
+                    f.atlas.as_ref().is_some_and(|a| a.chunks.contains(&[-1, 0]))
+                }));
                 reopened.shutdown();
                 assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
             }
@@ -1711,6 +1811,20 @@ macro_rules! define_tests {
             }
 
             #[test]
+            fn lod_palette_refresh_updates_observed_colors_and_keeps_unseen_cells() {
+                let mut cache = Cache::default();
+                let dim = Dimension::Overworld;
+                let key = LodKey { x: 0, z: 0, level: 1 };
+                assert!(cache.insert_lod(dim, key, coarse_tile([90, 80, 70])));
+                let mut refreshed = coarse_tile([35, 60, 15]);
+                refreshed.pixels[4..].fill(0);
+                assert!(cache.merge_lod(dim, key, refreshed.clone(), true));
+                assert_eq!(cache.lod_pixel(dim, Layer::Surface, [0, 0]), Some([35, 60, 15, 255]));
+                assert_eq!(cache.lod_pixel(dim, Layer::Surface, [4, 0]), Some([90, 80, 70, 255]));
+                assert!(!cache.merge_lod(dim, key, refreshed, true));
+            }
+
+            #[test]
             fn old_lod_jobs_cannot_publish_coverage_into_a_new_world() {
                 let service = Service::new();
                 service.reset(1);
@@ -1747,6 +1861,29 @@ macro_rules! define_tests {
                 assert_eq!(service.frame().unwrap().view.session, 2);
                 assert_eq!(service.frame().unwrap().known, 0);
                 service.shutdown();
+            }
+
+            #[test]
+            fn waiting_lod_jobs_leave_room_for_a_detailed_snapshot() {
+                let service = Service::new();
+                let (started_tx, started_rx) = mpsc::channel();
+                let (release_tx, release_rx) = mpsc::channel();
+                let dimension = Dimension::Overworld;
+                let lod = |x| LodKey { x, z: 0, level: 1 };
+                assert!(service.submit_lod(0, dimension, lod(0), move || {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    coarse_tile([1, 2, 3])
+                }));
+                started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                for x in 1..MAX_LOD_IN_FLIGHT as i32 {
+                    assert!(service.submit_lod(0, dimension, lod(x), saved_tile));
+                }
+                assert!(!service.submit_lod(0, dimension, lod(10), saved_tile));
+                assert!(service.submit(0, dimension, Layer::Surface, [0, 0], saved_tile));
+                release_tx.send(()).unwrap();
+                service.shutdown();
+                assert_eq!(service.lod_slots(), MAX_LOD_IN_FLIGHT);
             }
 
             #[test]
@@ -1870,11 +2007,11 @@ macro_rules! define_tests {
             }
             #[test]
             fn biome_sampling_uses_the_visible_water_surface_and_selected_cave_layer() {
-                let blocks = |_: i32, y: i32, _: i32| Block {
+                let blocks = |_: i32, y: i32, _: i32| MapBlock {
                     rgb: if y > 40 { 0x3366aa } else { 0x888888 },
                     alpha: if y > 40 { 120 } else { 0 },
                     water: y > 40,
-                    ..Block::default()
+                    ..MapBlock::default()
                 };
                 let names = |at: [i32; 3]| {
                     Some(Arc::from(if at[1] > 40 {
@@ -2026,7 +2163,7 @@ macro_rules! define_tests {
             #[test]
             fn an_underground_slice_does_not_sample_the_bedrock_roof() {
                 let tile = sample(
-                    |_, y, _| Block {
+                    |_, y, _| MapBlock {
                         rgb: if y == 127 {
                             0x222222
                         } else if y == 32 {
@@ -2038,6 +2175,7 @@ macro_rules! define_tests {
                         alpha: 0,
                         hidden: false,
                         water: false,
+                        aquatic: None,
                         portal: None,
                     },
                     |_, _| 128,
@@ -2051,23 +2189,25 @@ macro_rules! define_tests {
             fn water_is_translucent_and_reveals_the_seabed() {
                 let tile = sample(
                     |_, y, _| match y {
-                        40 => Block {
+                        40 => MapBlock {
                             rgb: 0xff0000,
                             air: false,
                             alpha: 0,
                             hidden: false,
                             water: false,
+                            aquatic: None,
                             portal: None,
                         },
-                        41..=60 => Block {
+                        41..=60 => MapBlock {
                             rgb: 0x0000ff,
                             air: false,
                             alpha: 128,
                             hidden: false,
                             water: false,
+                            aquatic: None,
                             portal: None,
                         },
-                        _ => Block::default(),
+                        _ => MapBlock::default(),
                     },
                     |_, _| 64,
                     [0, 0],
@@ -2083,23 +2223,25 @@ macro_rules! define_tests {
                 let tile = |depth: i32| {
                     sample(
                         |_, y, _| match y {
-                            40 => Block {
+                            40 => MapBlock {
                                 rgb: 0x00ff00,
                                 air: false,
                                 alpha: 0,
                                 hidden: false,
                                 water: false,
+                                aquatic: None,
                                 portal: None,
                             },
-                            41..=60 if y <= 40 + depth => Block {
+                            41..=60 if y <= 40 + depth => MapBlock {
                                 rgb: 0x0000ff,
                                 air: false,
                                 alpha: 128,
                                 hidden: false,
                                 water: true,
+                                aquatic: None,
                                 portal: None,
                             },
-                            _ => Block::default(),
+                            _ => MapBlock::default(),
                         },
                         |_, _| 64,
                         [0, 0],
@@ -2118,16 +2260,17 @@ macro_rules! define_tests {
                 let tile = sample(
                     |x, y, z| {
                         if x == 0 && z == 0 && y == 40 {
-                            Block {
+                            MapBlock {
                                 rgb: 0x8a2be2,
                                 air: false,
                                 alpha: 140,
                                 hidden: false,
                                 water: false,
+                                aquatic: None,
                                 portal: Some(Portal::Nether),
                             }
                         } else {
-                            Block::default()
+                            MapBlock::default()
                         }
                     },
                     |_, _| 64,
@@ -2141,31 +2284,34 @@ macro_rules! define_tests {
             fn stacked_glass_and_water_blend_in_drawing_order() {
                 let tile = sample(
                     |_, y, _| match y {
-                        40 => Block {
+                        40 => MapBlock {
                             rgb: 0x102030,
                             air: false,
                             alpha: 0,
                             hidden: false,
                             water: false,
+                            aquatic: None,
                             portal: None,
                         },
-                        41 => Block {
+                        41 => MapBlock {
                             rgb: 0x0000ff,
                             air: false,
                             alpha: 128,
                             hidden: false,
                             water: false,
+                            aquatic: None,
                             portal: None,
                         },
-                        42 => Block {
+                        42 => MapBlock {
                             rgb: 0xffffff,
                             air: false,
                             alpha: 64,
                             hidden: false,
                             water: false,
+                            aquatic: None,
                             portal: None,
                         },
-                        _ => Block::default(),
+                        _ => MapBlock::default(),
                     },
                     |_, _| 64,
                     [0, 0],
@@ -2187,16 +2333,17 @@ macro_rules! define_tests {
                 let tile = sample(
                     |_, y, _| {
                         if (0..=5).contains(&y) {
-                            Block {
+                            MapBlock {
                                 rgb: 0x4040ff,
                                 air: false,
                                 alpha: 150,
                                 hidden: false,
                                 water: false,
+                                aquatic: None,
                                 portal: None,
                             }
                         } else {
-                            Block::default()
+                            MapBlock::default()
                         }
                     },
                     |_, _| 6,
@@ -2208,34 +2355,143 @@ macro_rules! define_tests {
                 assert_eq!(&tile.pixels[..3], &[0x40, 0x40, 0xff]);
             }
             #[test]
-            fn hidden_ground_cover_does_not_hide_the_terrain() {
-                let tile = sample(
-                    |_, y, _| match y {
-                        40 => Block {
-                            rgb: 0x8b5a2b,
-                            air: false,
-                            alpha: 0,
-                            hidden: false,
-                            water: false,
-                            portal: None,
+            fn submerged_plants_keep_the_seabed_and_fade_with_depth() {
+                assert!(is_aquatic_plant("minecraft:tall_seagrass"));
+                assert!(!hidden_ground_cover("minecraft:seagrass", &[Arc::from("BushBlock")]));
+                let sample_ocean = |with_floor| sample(
+                    |x, y, _| match y {
+                        40 if with_floor => MapBlock { rgb: 0xc2b280, ..MapBlock::default() },
+                        41..=56 => MapBlock {
+                            rgb: 0x2860ad,
+                            alpha: 120,
+                            water: true,
+                            aquatic: matches!((x, y), (1, 55) | (2, 42)).then_some(0x3f9f3f),
+                            ..MapBlock::default()
                         },
-                        41 => Block {
-                            rgb: 0x00ff00,
-                            air: false,
-                            alpha: 0,
-                            hidden: true,
-                            water: false,
-                            portal: None,
-                        },
-                        _ => Block::default(),
+                        _ => MapBlock { air: true, ..MapBlock::default() },
                     },
-                    |_, _| 42,
+                    |_, _| 57,
+                    [0, 0],
+                    40,
+                    Layer::Surface,
+                );
+                let seabed = sample_ocean(true);
+                assert_eq!(seabed.heights[..3], [40; 3]);
+                let open_water = sample_ocean(false);
+                for tile in [seabed, open_water] {
+                    assert!(tile.pixels[5] > tile.pixels[9]);
+                    assert!(tile.pixels[9] > tile.pixels[1]);
+                    assert_eq!(tile.pixels[7], 255);
+                }
+            }
+
+            #[test]
+            fn leaf_litter_reveals_ground_without_removing_tree_canopies() {
+                let tile = sample(
+                    |x, y, _| {
+                        let (name, rgb) = match y {
+                            40 => ("minecraft:grass_block", 0x68a04b),
+                            41 => ("minecraft:leaf_litter", 0x8a6a3a),
+                            45 if x == 1 => ("minecraft:oak_leaves", 0x387040),
+                            _ => return MapBlock { air: true, ..MapBlock::default() },
+                        };
+                        MapBlock {
+                            rgb,
+                            hidden: hidden_ground_cover(name, &[]),
+                            ..MapBlock::default()
+                        }
+                    },
+                    |_, _| 46,
                     [0, 0],
                     0,
                     Layer::Surface,
                 );
-                assert_eq!(&tile.pixels[..3], &[0x8b, 0x5a, 0x2b]);
+                assert_eq!(&tile.pixels[..3], &[0x68, 0xa0, 0x4b]);
                 assert_eq!(tile.heights[0], 40);
+                assert_eq!(&tile.pixels[4..7], &[0x38, 0x70, 0x40]);
+                assert_eq!(tile.heights[1], 45);
+            }
+
+            #[test]
+            fn default_world_map_zoom_keeps_level_zero_detail_and_survives_far_pan_return() {
+                let mut cache = Cache::default();
+                cache.limit = 64 * 1024 * 1024;
+                let d = Dimension::Overworld;
+                for x in -4..4 {
+                    for z in -4..4 {
+                        cache.insert(d, Layer::Surface, [x, z], saved_tile());
+                        cache
+                            .save(
+                                record_key(d, Layer::Surface, x, z),
+                                cache.tiles[&(d, Layer::Surface, x, z)].1.clone(),
+                            )
+                            .unwrap();
+                    }
+                }
+                let mut near = view(d);
+                near.large = true;
+                near.width = 960;
+                near.height = 540;
+                near.span = [960.0, 540.0];
+                assert_eq!(Cache::overview_level(&near), 0);
+                finish_overviews(&mut cache, &near);
+                let first = cache.visual_atlas(&near, &near, None);
+                assert!(first.chunks.contains(&[0, 0]));
+                assert!(first.pages.len() <= 12);
+
+                let mut far = near.clone();
+                far.center = [200_000.0, 200_000.0];
+                far.span = [96_000.0, 54_000.0];
+                finish_overviews(&mut cache, &far);
+                let away = cache.visual_atlas(&far, &far, Some(&first));
+                assert!(away.chunks.is_empty());
+
+                finish_overviews(&mut cache, &near);
+                let returned = cache.visual_atlas(&near, &near, Some(&away));
+                assert!(returned.chunks.contains(&[0, 0]));
+                assert!(returned.pages.len() <= 12);
+            }
+            #[test]
+            fn budget_split_and_fast_lru_trim_under_pressure() {
+                let mib = 1024 * 1024;
+                for (limit_mib, expected_pending_mib) in [(16, 1), (64, 4), (128, 4), (512, 4)] {
+                    let limit = limit_mib * mib;
+                    let (hot, read, pending) = Cache::budget_split(limit);
+                    assert_eq!(pending, expected_pending_mib * mib);
+                    assert_eq!(hot + read + pending, limit);
+                    assert!(hot >= limit * 7 / 10, "hot={hot} limit={limit}");
+                }
+                // Verify O(1) bytes() and O(log N) trim() stay fast under eviction pressure
+                // and keep tiles_bytes exact.
+                let mut cache = Cache {
+                    limit: 512 * 1024,
+                    ..Cache::default()
+                };
+                let biome: Arc<str> = Arc::from("minecraft:plains");
+                let started = Instant::now();
+                for i in 0..1500_i32 {
+                    let tile = Tile {
+                        pixels: [60, 140, 60, 255].repeat(256),
+                        heights: [64; 256],
+                        biomes: vec![Some(biome.clone()); 256],
+                        ..Tile::default()
+                    };
+                    assert!(cache.insert(Dimension::Overworld, Layer::Surface, [i, 0], tile));
+                    cache.trim().unwrap();
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(2),
+                    "trim under pressure was too slow: {:?}",
+                    started.elapsed()
+                );
+                let actual: usize = cache
+                    .tiles
+                    .values()
+                    .chain(cache.lod_tiles.values())
+                    .map(|(_, t)| tile_bytes(t))
+                    .sum();
+                assert_eq!(cache.bytes(), actual);
+                assert!(cache.bytes() <= cache.limit);
             }
         }
     };

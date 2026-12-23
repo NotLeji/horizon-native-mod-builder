@@ -14,18 +14,18 @@ on:
       horizon_version:
         description: "Horizon version tag to build native mods for"
         required: false
-        default: "nightly-2026-12-13-7ec3f5b"
+        default: "nightly-2026-12-20-c666da0"
       launcher_version:
         description: "Horizon launcher version"
         required: false
-        default: "0.2.110"
+        default: "0.2.114"
 
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      HORIZON_VERSION: ${{ inputs.horizon_version || 'nightly-2026-12-13-7ec3f5b' }}
-      LAUNCHER_VERSION: ${{ inputs.launcher_version || '0.2.110' }}
+      HORIZON_VERSION: ${{ inputs.horizon_version || 'nightly-2026-12-20-c666da0' }}
+      LAUNCHER_VERSION: ${{ inputs.launcher_version || '0.2.114' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

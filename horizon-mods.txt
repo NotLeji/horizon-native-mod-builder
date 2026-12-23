@@ -4,7 +4,6 @@ mod.connected_textures:true
 mod.continuity:true
 mod.crosshair_indicator:true
 mod.dynamic_fps_for_rust:true
-mod.earshot:true
 mod.eatinganimation:true
 mod.freecam_plus:true
 mod.gamma:true
@@ -15,9 +14,11 @@ mod.skins_3d:true
 mod.sound_physics_remastered:true
 mod.status_effect_hud:true
 mod.voicechat:true
-mod.zoom:true
 key.earshot.push_to_talk:key.keyboard.u
 key.earshot.whisper:key.keyboard.i
+key.freecam_plus.toggle:key.keyboard.f4
 key.gamma.toggle:key.mouse.4
 key.zoom.zoom:key.keyboard.c
+mod.zoom:true
+mod.earshot:true
 mod.minimap_worldmap_waypoints_reworked:true

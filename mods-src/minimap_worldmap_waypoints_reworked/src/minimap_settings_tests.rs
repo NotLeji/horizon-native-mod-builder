@@ -38,6 +38,34 @@ macro_rules! define_tests {
             }
 
             #[test]
+            fn public_sdk_preference_writes_keep_unrelated_values_and_persist_reset() {
+                let defaults = Settings::default();
+                let mut changed = defaults;
+                changed.world_dimension = Dimension::Nether;
+                changed.cache_ram_mib = 192;
+                let writes = sdk_preference_updates(defaults, changed, false);
+                assert_eq!(writes, vec![
+                    ("world_dimension", changed.option_index(8).unwrap().to_string()),
+                    ("cache_ram_mib", "192".into()),
+                ]);
+                assert!(sdk_preference_updates(changed, changed, false).is_empty());
+                let reset = sdk_preference_updates(defaults, defaults, true);
+                assert_eq!(reset.len(), SDK_SETTING_ROWS.len() + 1);
+                assert!(reset.contains(&("cache_ram_mib", defaults.cache_ram_mib.to_string())));
+                assert!(reset.contains(&("world_dimension", defaults.option_index(8).unwrap().to_string())));
+                assert!(!reset.iter().any(|(key, _)| matches!(*key, "cache_manager" | "reset")));
+            }
+
+            #[test]
+            fn public_sdk_world_keys_open_existing_caches_without_using_friend_labels() {
+                assert_eq!(sdk_world_key(Some("Новый мир"), Some("local")).as_deref(), Some("save:Новый мир"));
+                assert_eq!(sdk_world_key(None, Some("example.org:25565")).as_deref(), Some("server:example.org:25565"));
+                for address in [None, Some(""), Some("local"), Some("Friend's world"), Some("Friend's world (name-****)")] {
+                    assert_eq!(sdk_world_key(None, address), None);
+                }
+            }
+
+            #[test]
             fn cache_scrollbar_drag_keeps_grab_point_and_reaches_both_ends() {
                 let bar = ListScrollbar::new(42., 238., 5, 100, 37);
                 for grab in [0., 3., bar.thumb_height - 1.] {
@@ -134,8 +162,38 @@ macro_rules! define_tests {
                         let before=selected;assert!(!selected.select_option(button,options.len()));assert_eq!(selected,before);
                     }
                 }
-                for action in [6,18,19,21,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
+                for action in [6,18,19,31,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
             }
+            #[test]
+            fn changing_marker_variants_activates_the_shape_and_preserves_saved_choices() {
+                use minimap::{ArrowStyle, PlayerMarkerKind, SpearStyle};
+                let directory = scratch();
+                let controller = Controller::open(directory.clone());
+                assert!(controller.set_option(23, 5));
+                assert_eq!(controller.settings().player_marker, PlayerMarkerKind::Classic);
+
+                assert!(controller.change_option(22, 1));
+                assert_eq!(controller.settings().player_arrow, ArrowStyle::Spectral);
+                assert_eq!(controller.settings().player_marker, PlayerMarkerKind::Arrow);
+
+                assert!(controller.change_option(23, 5));
+                let after = controller.settings();
+                assert_eq!(after.player_spear, SpearStyle::Diamond);
+                assert_eq!(after.player_arrow, ArrowStyle::Spectral);
+                assert_eq!(after.player_marker, PlayerMarkerKind::Spear);
+                let mut menu_values = after;
+                assert!(menu_values.select_option(21, 1));
+                assert_eq!(sdk_preference_updates(menu_values, after, false), vec![("player_marker", "2".into())]);
+
+                assert!(controller.change_option(21, 0));
+                assert!(!controller.change_option(23, 99));
+                controller.shutdown();
+                let saved = read_settings(&directory.join(SETTINGS_FILE)).unwrap();
+                assert_eq!(saved.player_marker, PlayerMarkerKind::Classic);
+                assert_eq!(saved.player_spear, SpearStyle::Diamond);
+                fs::remove_dir_all(directory).unwrap();
+            }
+
             #[test]
             fn sdk_choice_during_initial_load_preserves_other_preferences() {
                 let directory=scratch();fs::create_dir_all(&directory).unwrap();
@@ -527,6 +585,44 @@ macro_rules! define_tests {
             }
 
             #[test]
+            fn performance_panel_setting_roundtrips_toggle_and_reset() {
+                let mut settings = Settings::default();
+                assert!(!settings.performance_panel);
+                assert_eq!(minimap::apply(&mut settings, 24), 1 << 24);
+                assert!(settings.performance_panel);
+                assert_eq!(Settings::decode(&settings.encode()), settings);
+                let mask = minimap::apply(&mut settings, 6);
+                assert_eq!(mask & (1 << 24), 1 << 24);
+                assert!(!settings.performance_panel);
+                assert!(
+                    Settings::decode("performance_panel=true")
+                        .encode()
+                        .contains("performance_panel=true")
+                );
+            }
+
+            #[test]
+            fn render_borders_setting_roundtrips_toggle_and_reset() {
+                let mut settings = Settings::default();
+                assert!(!settings.render_borders);
+                assert_eq!(minimap::apply(&mut settings, 25), 1 << 25);
+                assert!(settings.render_borders);
+                assert_eq!(settings.option_index(25), Some(1));
+                assert!(settings.select_option(25, 0));
+                assert!(!settings.render_borders);
+                assert!(
+                    Settings::decode("render_borders=true")
+                        .encode()
+                        .contains("render_borders=true")
+                );
+                let _ = minimap::apply(&mut settings, 25);
+                assert!(settings.render_borders);
+                let mask = minimap::apply(&mut settings, 6);
+                assert_ne!(mask & (1 << 25), 0);
+                assert!(!settings.render_borders);
+            }
+
+            #[test]
             fn waypoint_3d_flag_roundtrips_and_legacy_records_default_on() {
                 let mut point = point("save:test", "Home");
                 point.show_3d = false;
@@ -771,6 +867,63 @@ macro_rules! define_tests {
                 assert_eq!(settings.fitted_size(100.0, 80.0), Some(16.0));
                 assert_eq!(settings.fitted_size(1.0, 1.0), None);
                 assert_eq!(settings.size_px, 128);
+            }
+
+            #[test]
+            fn entity_classification_elevation_and_settings_roundtrip() {
+                assert_eq!(
+                    classify_mob("minecraft:zombie", true),
+                    Some(EntityDisposition::Hostile)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:enderman", true),
+                    Some(EntityDisposition::Neutral)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:spider", true),
+                    Some(EntityDisposition::Neutral)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:wolf", false),
+                    Some(EntityDisposition::Neutral)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:iron_golem", false),
+                    Some(EntityDisposition::Neutral)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:cow", false),
+                    Some(EntityDisposition::Passive)
+                );
+                assert_eq!(
+                    classify_mob("mymod:custom_boss", true),
+                    Some(EntityDisposition::Hostile)
+                );
+                assert_eq!(classify_mob("minecraft:player", false), None);
+                assert_eq!(classify_mob("minecraft:armor_stand", false), None);
+
+                assert_eq!(entity_elevation(68.1, 64.0), EntityElevation::Above);
+                assert_eq!(entity_elevation(68.0, 64.0), EntityElevation::Same);
+                assert_eq!(entity_elevation(64.0, 64.0), EntityElevation::Same);
+                assert_eq!(entity_elevation(60.0, 64.0), EntityElevation::Same);
+                assert_eq!(entity_elevation(59.9, 64.0), EntityElevation::Below);
+
+                let mut s = Settings::default();
+                assert!(s.show_entities);
+                assert!(!s.entity_labels);
+                assert_eq!(s.entity_hostile_color, minimap::EntityColor::Red);
+                assert_eq!(s.entity_neutral_color, minimap::EntityColor::Yellow);
+                assert_eq!(s.entity_passive_color, minimap::EntityColor::Green);
+
+                assert!(s.select_option(26, 1));
+                assert!(s.select_option(27, 1));
+                assert!(s.select_option(28, 5));
+                assert!(s.select_option(29, 4));
+                assert!(s.select_option(30, 3));
+                let decoded = Settings::decode(&s.encode());
+                assert_eq!(decoded, s);
+                assert!(!decoded.show_entities);
+                assert!(decoded.entity_labels);
             }
         }
     };
