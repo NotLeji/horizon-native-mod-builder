@@ -147,16 +147,20 @@ jobs:
                           pull_missing(chosen[1])
               for name, ver, src, block in mpkgs:
                   if src.startswith("registry+") and name in by_name:
-                      gvers = [v for v, _ in by_name[name]]
-                      if ver not in gvers and len(gvers) == 1:
-                          gver, gblock = by_name[name][0]
-                          vparts = ver.split('.')
+                      vparts = ver.split('.')
+                      compat_matches = []
+                      for gver, gblock in by_name[name]:
                           gparts = gver.split('.')
                           compat = (vparts[0] == gparts[0]) and (vparts[0] != '0' or (len(vparts) > 1 and len(gparts) > 1 and vparts[1] == gparts[1]))
                           if compat:
+                              compat_matches.append((gver, gblock))
+                      if len(compat_matches) == 1:
+                          gver, gblock = compat_matches[0]
+                          if ver != gver or block.strip() != gblock.strip():
                               print(f"Syncing {mod_lock}: {name} {ver} -> {gver}")
                               new_blocks.append(gblock)
-                              ver_replacements.append((name, ver, gver))
+                              if ver != gver:
+                                  ver_replacements.append((name, ver, gver))
                               pull_missing(gblock)
                               changed = True
                               continue
