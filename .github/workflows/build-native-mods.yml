@@ -74,8 +74,12 @@ jobs:
         run: |
           for d in "$GITHUB_WORKSPACE/mods-src"/*; do
             [ -d "$d" ] || continue
-            echo "Locking $(basename "$d")..."
-            "$HOME/.local/bin/horizon-launcher" native-lock --update-lock "$d"
+            if [ ! -f "$d/Cargo.lock" ]; then
+              echo "Locking $(basename "$d")..."
+              "$HOME/.local/bin/horizon-launcher" native-lock --update-lock "$d"
+            else
+              echo "Keeping existing Cargo.lock for $(basename "$d")"
+            fi
           done
 
       - name: Run horizon-launcher native-build
@@ -156,7 +160,7 @@ jobs:
                               compat_matches.append((gver, gblock))
                       if len(compat_matches) == 1:
                           gver, gblock = compat_matches[0]
-                          if ver != gver or block.strip() != gblock.strip():
+                          if ver != gver:
                               print(f"Syncing {mod_lock}: {name} {ver} -> {gver}")
                               new_blocks.append(gblock)
                               if ver != gver:
